@@ -333,20 +333,41 @@ a:hover { color: var(--rose-ink); text-decoration-color: currentColor; }
    The copy column keeps the site's own left margin by computing it from the
    wrap, so the text still lines up with every section below it while the image
    ignores the container entirely. */
-.hero { position: relative; }
+/* THE COLUMN IS SIZED FOR THE HEADLINE AND THE PHOTOGRAPH FOR THE SCREEN
+   (2026-11-30, "something is off about the layout on desktop"). Three faults,
+   all there since the page shipped:
+   - The copy column was a share of the screen less a gutter that grew with it,
+     so on any desktop the 92px headline broke into four lines.
+   - The photograph set the height from its own shape, so it and the shop
+     button ran off the bottom of a laptop screen.
+   - The gutter added one inset too many, so the text sat 24px right of every
+     section below it.
+   Now the text has a measure of its own, the hero is as tall as the screen
+   allows, and the photograph fills whatever box that leaves. */
+.hero { position: relative; container-type: inline-size; }
 .hero-grid {
+  --lead: max(var(--inset), calc((100cqw - var(--wrap)) / 2));
+  --measure: clamp(420px, 40cqw, 600px);
+  --trail: clamp(24px, 4cqw, 72px);
   display: grid;
-  grid-template-columns: 0.92fr 1.08fr;
+  grid-template-columns: calc(var(--lead) + var(--measure) + var(--trail)) minmax(0, 1fr);
   align-items: center;
-  min-height: min(78vh, 760px);
+  min-height: clamp(440px, calc(100vh - 150px), 820px);
 }
 .hero-copy {
-  padding-inline-start: max(var(--inset), calc((100vw - var(--wrap)) / 2 + var(--inset)));
-  padding-inline-end: clamp(24px, 4vw, 72px);
-  padding-block: calc(var(--u) * 6);
+  container-type: inline-size;
+  padding-inline-start: var(--lead);
+  padding-inline-end: var(--trail);
+  padding-block: calc(var(--u) * 5);
 }
-.hero-art { height: 100%; position: relative; }
-.hero-art img { width: 100%; height: 100%; min-height: min(78vh, 760px); object-fit: cover; }
+.hero-art { align-self: stretch; position: relative; }
+.hero-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* Each of the headline's two lines on one line: the longest, "arranged for
+   summer.", is 8.02 times the type size wide, so the size is the column's
+   width over 8.2. */
+@media (min-width: 901px) {
+  .hero-copy h1 { font-size: clamp(40px, 12.2cqi, 92px); }
+}
 
 /* ---- the hand over the photograph ----------------------------------------
    Four blooms traced out of this exact file (tools/trace-hero.py) and drawn on in
@@ -408,7 +429,7 @@ a:hover { color: var(--rose-ink); text-decoration-color: currentColor; }
   .hero-grid { grid-template-columns: 1fr; min-height: 0; }
   .hero-copy {
     order: 2;
-    padding-inline: var(--inset);
+    padding-inline: 0;
     padding-block: calc(var(--u) * 2) calc(var(--u) * 2);
     width: min(100% - (var(--inset) * 2), var(--wrap));
     margin-inline: auto;
@@ -428,7 +449,7 @@ a:hover { color: var(--rose-ink); text-decoration-color: currentColor; }
     first screen. Re-measure at 390x844 if you touch any of: this height,
     the hero-copy padding above, the h1 clamp, or the header nav wrap.
   */
-  .hero-art img { min-height: 0; height: clamp(232px, 52vw, 520px); }
+  .hero-art img { position: static; height: clamp(232px, 52vw, 520px); }
 }
 @media (max-width: 640px) {
   /* 40px, not the global 46px minimum: at 46 the line "arranged by hand."
@@ -724,8 +745,15 @@ a:hover { color: var(--rose-ink); text-decoration-color: currentColor; }
 .season-band .wrap {
   display: flex; flex-wrap: wrap; align-items: baseline;
   gap: 4px calc(var(--u) * 3);
-  padding: 11px var(--inset);
+  /* No side padding: .wrap already holds the page's gutter, and a second one
+     set this line 24px in from everything above and below it. */
+  padding-block: 11px;
   font-size: 14.5px;
+}
+/* On a phone the line wraps to three or four rows above the photograph, and
+   the shop button has to stay on the first screen (measured at 390x844). */
+@media (max-width: 640px) {
+  .season-band .wrap { padding-block: 6px; }
 }
 .season-band p { margin: 0; }
 .season-band strong { color: var(--rose-ink); font-weight: 600; }

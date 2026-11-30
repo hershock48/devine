@@ -128,6 +128,10 @@ export type HeroPhoto = {
   height: number;
   alt: string;
   traced: boolean;
+  /** CSS object-position: the point of this photograph to keep in view when
+      the screen's shape crops it. Centre when unsaid, which the traced
+      default must stay (its drawing is laid over the centred crop). */
+  focus?: string;
 };
 
 /** The photograph the site shipped with, and the one the trace belongs to. */
@@ -164,6 +168,7 @@ const CHRISTMAS: { hero: HeroPhoto; band: BandPhoto } = {
     height: 1025,
     alt: "A hand-tied bouquet held beside a lit tree: red roses, a cream rose, white stock, deep red leucadendron, eucalyptus, cedar and a magnolia leaf",
     traced: false,
+    focus: "55% 62%",
   },
   band: {
     src: "/img/seasons/christmas-band.webp",
@@ -306,6 +311,7 @@ export const SEASONS: Record<SeasonSlug, Season> = {
       height: 937,
       alt: "A winter arrangement in a wooden box with a snowflake on the front: evergreens, frosted pinecones, white statice, cream berries, glittering acorns and a small white bird",
       traced: false,
+      focus: "50% 45%",
     },
   },
 };
