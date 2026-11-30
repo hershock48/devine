@@ -103,11 +103,12 @@ export type SeasonSlug = "spring" | "summer" | "fall" | "winter";
 /**
  * The homepage hero photograph, as a slot the seasons can fill.
  *
- * Every season's `hero` is null today because the four photographs do not
- * exist: they are the owner's to take, and a guess written as a plain value is
- * worse than a blank (glaze.md). When one lands, fill the entry: process the
- * image like any product photo, put the real pixel size here (width and height
- * are required so nothing reflows while it loads), and write alt text that
+ * A season's `hero` is null until its photograph exists: they are the owner's
+ * to take, and a guess written as a plain value is worse than a blank
+ * (glaze.md). Fall and winter have theirs; spring is still owed, and summer
+ * is the default photograph. When one lands, fill the entry: process the image
+ * like any product photo, put the real pixel size here (width and height are
+ * required so nothing reflows while it loads), and write alt text that
  * describes THAT photograph. On the README checklist.
  *
  * A config slot rather than a filesystem scan, deliberately. Scanning
@@ -138,7 +139,44 @@ const DEFAULT_HERO: HeroPhoto = {
   traced: true,
 };
 
-export const heroFor = (season: Season): HeroPhoto => season.hero ?? DEFAULT_HERO;
+/** The full-width photograph partway down the home page. */
+export type BandPhoto = { src: string; width: number; height: number; alt: string };
+
+/** The one the site shipped with: every season but December shows it. */
+const DEFAULT_BAND: BandPhoto = {
+  src: "/img/shop/shop-3.webp",
+  width: 1000,
+  height: 500,
+  alt: "Peach roses, coral carnations, orange ranunculus and Queen Anne's lace, hand-tied at the shop",
+};
+
+/**
+ * DECEMBER (Katy, 2026-11-30, with six photographs from the shop: "wanted to
+ * send you a few options to update the fall themed pictures up right now").
+ * Winter runs December through February, and a tree and red roses would read
+ * wrong in February, so the Christmas set shows in December only (or on the
+ * Christmas preview) and January and February take winter's own photograph.
+ */
+const CHRISTMAS: { hero: HeroPhoto; band: BandPhoto } = {
+  hero: {
+    src: "/img/seasons/christmas.webp",
+    width: 1000,
+    height: 1025,
+    alt: "A hand-tied bouquet held beside a lit tree: red roses, a cream rose, white stock, deep red leucadendron, eucalyptus, cedar and a magnolia leaf",
+    traced: false,
+  },
+  band: {
+    src: "/img/seasons/christmas-band.webp",
+    width: 1600,
+    height: 800,
+    alt: "A small white bird tucked into a winter arrangement of evergreens, a frosted pinecone, white statice and cream berries",
+  },
+};
+
+export const heroFor = ({ season, christmas }: Pick<Seasonal, "season" | "christmas">): HeroPhoto =>
+  christmas ? CHRISTMAS.hero : (season.hero ?? DEFAULT_HERO);
+
+export const bandFor = ({ christmas }: Pick<Seasonal, "christmas">): BandPhoto => (christmas ? CHRISTMAS.band : DEFAULT_BAND);
 
 export type Season = {
   slug: SeasonSlug;
@@ -243,7 +281,15 @@ export const SEASONS: Record<SeasonSlug, Season> = {
     // lilies and roses, the slow-down basket, then the photographed living
     // things for the months when something alive is the whole point.
     featuredSlugs: ["dozen-roses", "serena", "mindful-moments-basket", "8-peace-lily", "rustic-box-planter", "large-ceramic-dish-garden"],
-    hero: null, // PLACEHOLDER until her winter photo lands; see HeroPhoto
+    // January and February (Katy's photo, 2026-11-30). December has its own,
+    // see CHRISTMAS above.
+    hero: {
+      src: "/img/seasons/winter.webp",
+      width: 1000,
+      height: 937,
+      alt: "A winter arrangement in a wooden box with a snowflake on the front: evergreens, frosted pinecones, white statice, cream berries, glittering acorns and a small white bird",
+      traced: false,
+    },
   },
 };
 
@@ -394,6 +440,9 @@ export type Seasonal = {
   holiday: ActiveHoliday | null;
   /** The preview slug in force, or null when the calendar is in charge. */
   preview: string | null;
+  /** December on the calendar, or the Christmas preview: the Christmas
+      photographs. See CHRISTMAS. */
+  christmas: boolean;
 };
 
 /**
@@ -403,15 +452,15 @@ export type Seasonal = {
  */
 export function resolveSeasonal(today: YMD, override?: string | null): Seasonal {
   if (override && Object.prototype.hasOwnProperty.call(SEASONS, override)) {
-    return { season: SEASONS[override as SeasonSlug], holiday: null, preview: override };
+    return { season: SEASONS[override as SeasonSlug], holiday: null, preview: override, christmas: false };
   }
   const def = override ? HOLIDAYS.find((h) => h.slug === override) : undefined;
   if (def) {
     let day = def.day(today.y);
     if (serial(day) < serial(today)) day = def.day(today.y + 1);
-    return { season: seasonFor(day), holiday: activate(def, day), preview: def.slug };
+    return { season: seasonFor(day), holiday: activate(def, day), preview: def.slug, christmas: day.m === 12 };
   }
-  return { season: seasonFor(today), holiday: holidayFor(today), preview: null };
+  return { season: seasonFor(today), holiday: holidayFor(today), preview: null, christmas: today.m === 12 };
 }
 
 export const isPreviewSlug = (s: string): boolean =>

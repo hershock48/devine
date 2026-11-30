@@ -3,7 +3,7 @@ import HeroTrace from "@/components/HeroTrace";
 import { money } from "@/lib/catalog";
 import { getCatalog } from "@/lib/catalog-live";
 import { site, formatHours } from "@/lib/site";
-import { currentSeasonal, heroFor } from "@/lib/seasons";
+import { bandFor, currentSeasonal, heroFor } from "@/lib/seasons";
 import { photoFirst } from "@/lib/order";
 import { href } from "@/lib/nav";
 
@@ -29,13 +29,15 @@ import { href } from "@/lib/nav";
  * THE PAGE TURNS WITH THE YEAR (lib/seasons.ts): the kicker, the headline's
  * second line, the lede's closing clause and the six featured pieces all come
  * from the current season. The first lede sentence never changes, because it
- * carries the business facts, and the hero photograph stays until there are
- * seasonal photographs to swap in (the standing photo item on the checklist).
+ * carries the business facts. The hero and the band photograph turn with the
+ * season where she has sent one (lib/seasons.ts heroFor, bandFor).
  */
 export default async function Home() {
-  const { season } = await currentSeasonal();
+  const seasonal = await currentSeasonal();
+  const { season } = seasonal;
   const { bySlug, shopCategories, inCategory, priceRange, menu } = await getCatalog();
-  const hero = heroFor(season);
+  const hero = heroFor(seasonal);
+  const band = bandFor(seasonal);
   // photoFirst: this grid is a sample, so her real photographs lead it. The
   // seasonal lists are built half-photographed (see lib/seasons.ts); this puts
   // that half in the front row.
@@ -66,9 +68,8 @@ export default async function Home() {
             </p>
           </div>
           <div className="hero-art draws">
-            {/* The seasonal hero slot: today every season falls back to the same
-                photograph; each fills in when the owner's photo for it lands.
-                See HeroPhoto in lib/seasons.ts. */}
+            {/* The seasonal hero slot: a season without a photograph of its own
+                shows the default one. See HeroPhoto in lib/seasons.ts. */}
             <img
               src={hero.src}
               width={hero.width}
@@ -123,10 +124,10 @@ export default async function Home() {
       {/* 4. A FULL-WIDTH BAND, breaking the rhythm before the index. */}
       <figure className="band bleed" style={{ margin: 0 }}>
         <img
-          src="/img/shop/shop-3.webp"
-          width={1000}
-          height={500}
-          alt="Peach roses, coral carnations, orange ranunculus and Queen Anne's lace, hand-tied at the shop"
+          src={band.src}
+          width={band.width}
+          height={band.height}
+          alt={band.alt}
           loading="lazy"
           decoding="async"
         />
