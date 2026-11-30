@@ -178,6 +178,23 @@ export const heroFor = ({ season, christmas }: Pick<Seasonal, "season" | "christ
 
 export const bandFor = ({ christmas }: Pick<Seasonal, "christmas">): BandPhoto => (christmas ? CHRISTMAS.band : DEFAULT_BAND);
 
+/** The shelf she fills on the Products tab with what the season is giving. */
+export const SEASONAL_SHELF = "seasonal";
+
+/**
+ * IN DECEMBER THE HOME ROW IS HER SEASONAL SHELF (2026-11-30, when she had
+ * just filled it with the Christmas designs and the winter row showed none
+ * of them). Read from the shelf as it stands, never a list of names typed
+ * here, so what she adds, retires or re-prices on the Products tab is what
+ * the home page shows, this December and the next. Whole rows of three, six
+ * at most. Empty (the winter row stays) outside December, or while the shelf
+ * holds fewer than three.
+ */
+export function holidayRow<T>(christmas: boolean, shelf: readonly T[]): T[] {
+  if (!christmas) return [];
+  return shelf.slice(0, Math.min(6, Math.floor(shelf.length / 3) * 3));
+}
+
 export type Season = {
   slug: SeasonSlug;
   /** Lowercase, because it prints inside sentences. */
@@ -317,6 +334,10 @@ type HolidayDef = {
    */
   note: string;
   cta: { label: string; path: string };
+  /** The shelf the note and link are about, when they are about one. */
+  shelf?: string;
+  /** What the band says instead while that shelf has nothing on it. */
+  otherwise?: { note: string; cta: { label: string; path: string } };
 };
 
 const HOLIDAYS: HolidayDef[] = [
@@ -393,8 +414,12 @@ const HOLIDAYS: HolidayDef[] = [
     name: "Christmas",
     day: (y) => ({ y, m: 12, d: 25 }),
     leadDays: 24, // December 1
-    note: "Plants, gifts and chocolate from down the road in Albion.",
-    cta: { label: "Shop gifts & add ons", path: "/shop/gifts-add-ons" },
+    // Her Christmas designs are on the Seasonal shelf (2026-11-30); with
+    // that shelf empty the line goes back to the gifts.
+    note: "Our seasonal designs are in.",
+    cta: { label: "Shop seasonal designs", path: "/shop/seasonal" },
+    shelf: SEASONAL_SHELF,
+    otherwise: { note: "Plants, gifts and chocolate from down the road in Albion.", cta: { label: "Shop gifts & add ons", path: "/shop/gifts-add-ons" } },
   },
 ];
 
@@ -405,6 +430,8 @@ export type ActiveHoliday = {
   line: string;
   note: string;
   cta: { label: string; path: string };
+  shelf?: string;
+  otherwise?: { note: string; cta: { label: string; path: string } };
 };
 
 function activate(h: HolidayDef, day: YMD): ActiveHoliday {
@@ -414,6 +441,7 @@ function activate(h: HolidayDef, day: YMD): ActiveHoliday {
     line: `${h.name} is ${WEEKDAYS[weekdayOf(day)]}, ${MONTHS[day.m - 1]} ${day.d}.`,
     note: h.note,
     cta: h.cta,
+    ...(h.shelf ? { shelf: h.shelf, otherwise: h.otherwise } : {}),
   };
 }
 

@@ -93,7 +93,10 @@ export default async function DemoLayout({ children }: { children: React.ReactNo
   // The full list rode along in every page at first: 25KB of HTML a phone
   // had to parse before the first paint, for a cart that reads four fields.
   const forCart = catalog.menu.map((p) => ({ ...p, img: "", desc: hasAnyPhoto(p) ? "" : p.desc }));
-  const { season, holiday } = await currentSeasonal();
+  const { season, holiday: due } = await currentSeasonal();
+  // A line about a shelf (Christmas, her Seasonal designs) says its other
+  // words while the shelf has nothing on it.
+  const holiday = due?.shelf && due.otherwise && !catalog.shopCatBySlug.has(due.shelf) ? { ...due, ...due.otherwise } : due;
   return (
     <CatalogProvider products={forCart}>
     <CartProvider products={forCart}>

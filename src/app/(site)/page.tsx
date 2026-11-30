@@ -3,7 +3,7 @@ import HeroTrace from "@/components/HeroTrace";
 import { money } from "@/lib/catalog";
 import { getCatalog } from "@/lib/catalog-live";
 import { site, formatHours } from "@/lib/site";
-import { bandFor, currentSeasonal, heroFor } from "@/lib/seasons";
+import { bandFor, currentSeasonal, heroFor, holidayRow, SEASONAL_SHELF } from "@/lib/seasons";
 import { photoFirst } from "@/lib/order";
 import { href } from "@/lib/nav";
 
@@ -41,7 +41,13 @@ export default async function Home() {
   // photoFirst: this grid is a sample, so her real photographs lead it. The
   // seasonal lists are built half-photographed (see lib/seasons.ts); this puts
   // that half in the front row.
-  const featured = photoFirst(season.featuredSlugs.map((s) => bySlug.get(s)!).filter((p) => p && !p.offMenu));
+  // December: her Seasonal shelf, photographed designs first (holidayRow).
+  const shelf = photoFirst(inCategory(SEASONAL_SHELF));
+  const holidayPicks = holidayRow(seasonal.christmas, shelf);
+  const december = holidayPicks.length > 0;
+  const featured = december
+    ? holidayPicks
+    : photoFirst(season.featuredSlugs.map((s) => bySlug.get(s)!).filter((p) => p && !p.offMenu));
   return (
     <>
       {/* 1. THE PHOTOGRAPH FIRST, running off the right edge of the viewport. */}
@@ -107,10 +113,10 @@ export default async function Home() {
         <div className="wrap">
           <div className="sec-head">
             <p className="kicker" style={{ margin: 0 }}>
-              {season.featureKicker}
+              {december ? "This December from the studio" : season.featureKicker}
             </p>
-            <a className="btn" href={href("/shop")}>
-              All {menu.length} designs
+            <a className="btn" href={href(december ? `/shop/${SEASONAL_SHELF}` : "/shop")}>
+              {december ? `All ${shelf.length} seasonal designs` : `All ${menu.length} designs`}
             </a>
           </div>
           <div className="grid">
