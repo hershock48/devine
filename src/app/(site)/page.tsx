@@ -81,6 +81,7 @@ export default async function Home() {
               width={hero.width}
               height={hero.height}
               alt={hero.alt}
+              style={hero.focus ? { objectPosition: hero.focus } : undefined}
               loading="eager"
               decoding="async"
               fetchPriority="high"
