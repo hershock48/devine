@@ -40,8 +40,8 @@ export default async function Home() {
   const band = bandFor(seasonal);
   // photoFirst: this grid is a sample, so her real photographs lead it. The
   // seasonal lists are built half-photographed (see lib/seasons.ts); this puts
-  // that half in the front row.
-  // December: her Seasonal shelf, photographed designs first (holidayRow).
+  // that half in the front row. In December the sample is her Seasonal shelf
+  // instead of the season's list (holidayRow).
   const shelf = photoFirst(inCategory(SEASONAL_SHELF));
   const holidayPicks = holidayRow(seasonal.christmas, shelf);
   const december = holidayPicks.length > 0;

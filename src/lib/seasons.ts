@@ -417,7 +417,7 @@ const HOLIDAYS: HolidayDef[] = [
     // Her Christmas designs are on the Seasonal shelf (2026-11-30); with
     // that shelf empty the line goes back to the gifts.
     note: "Our seasonal designs are in.",
-    cta: { label: "Shop seasonal designs", path: "/shop/seasonal" },
+    cta: { label: "Shop seasonal designs", path: `/shop/${SEASONAL_SHELF}` },
     shelf: SEASONAL_SHELF,
     otherwise: { note: "Plants, gifts and chocolate from down the road in Albion.", cta: { label: "Shop gifts & add ons", path: "/shop/gifts-add-ons" } },
   },
