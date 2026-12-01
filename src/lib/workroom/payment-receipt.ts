@@ -7,9 +7,10 @@ import { getStore, type DeliveredWhy, type OrderPayment, type WorkroomOrder } fr
  * THE PAYMENT RECEIPT, decided and sent (Katy, 2026-12-01). Called by
  * whatever wrote a payment onto orders: the pay route (the board, the
  * Accounts tab's check) and the Square webhook (a ring at the register).
- * Only the writer calls it, and each payment is written once, so each
- * payment is receipted once; a receipt already on the order for the same
- * payment is skipped too, for a retried request.
+ * Only the writer calls it, and each payment is written once. Each order's
+ * receipt for a payment is also claimed in one statement before anything
+ * is sent (store claimPaymentReceipt), so two callers at once, or a retried
+ * request, send it once.
  *
  * WHICH PAYMENTS: money in, on an order that is on account. Not credit
  * moved from another order (no new money came in), not a $0 settling
@@ -34,7 +35,11 @@ export async function sendReceiptsFor(ids: string[], key: string, opts: { again?
     if (!o || !o.account || o.voided || o.status === "canceled") continue;
     const p = [o.payment, ...(o.topUps ?? [])].find((q): q is OrderPayment => !!q && paymentKey(q) === key);
     if (!p || p.via === "credit" || p.totalCents - p.feeCents <= 0) continue;
-    if (!opts.again && (o.paymentReceipts ?? []).some((r) => r.for === key)) continue;
+    if (!opts.again) {
+      // Claimed before anything is sent: of two callers at once, one goes on.
+      const claimed = await store.claimPaymentReceipt(o.id, { at: Date.now(), for: key, cents: p.totalCents - p.feeCents, to: "", pending: true });
+      if (!claimed) continue;
+    }
     found.push({ o, p });
   }
   if (!found.length) return [];
@@ -68,8 +73,7 @@ export async function sendReceiptsFor(ids: string[], key: string, opts: { again?
     const why: DeliveredWhy | undefined = went ? undefined : g.to ? (sent === "unconfigured" ? "mail-off" : "refused") : g.why;
     const at = Date.now();
     for (const x of g.items) {
-      await store
-        .addPaymentReceipt(x.o.id, {
+      await (opts.again ? store.addPaymentReceipt.bind(store) : store.settlePaymentReceipt.bind(store))(x.o.id, {
           at,
           for: key,
           cents: x.p.totalCents - x.p.feeCents,
@@ -78,7 +82,7 @@ export async function sendReceiptsFor(ids: string[], key: string, opts: { again?
           ...(g.to && !went ? { tried: g.to } : {}),
           ...(why ? { why } : {}),
         })
-        .catch((err) => console.error(`[devine] payment receipt for ${x.o.number}: the record was not written`, err));
+        .catch((err: unknown) => console.error(`[devine] payment receipt for ${x.o.number}: the record was not written`, err));
     }
     out.push({
       to: went ? g.to : "",

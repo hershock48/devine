@@ -632,7 +632,7 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
                       {receiptWord(r, true)}
                     </p>
                   ))}
-                  {o.status !== "canceled" && [o.payment, ...(o.topUps ?? [])].some((p) => p && p.via !== "credit" && p.totalCents > 0) && (
+                  {o.status !== "canceled" && [o.payment, ...(o.topUps ?? [])].some((p) => p && p.via !== "credit" && p.totalCents - p.feeCents > 0) && (
                     <p style={{ margin: "4px 0 0", display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", fontSize: 14 }}>
                       <button type="button" disabled={receiptBusy === o.id} onClick={() => emailReceipt(o)} style={{ ...textButton, fontSize: 14 }}>
                         {receiptBusy === o.id ? "Sending…" : (o.paymentReceipts ?? []).some((r) => r.to) ? "Email the payment receipt again" : "Email a payment receipt"}

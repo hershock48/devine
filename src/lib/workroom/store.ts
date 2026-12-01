@@ -46,7 +46,7 @@ import type { Category, Product } from "@/lib/catalog";
 export type DeliveredWhy = "none" | "lookup" | "mail-off" | "refused";
 
 /** One payment receipt as it went; see WorkroomOrder.paymentReceipts. */
-export type PaymentReceipt = { at: number; for: string; cents: number; to: string; via?: "order" | "account"; tried?: string; why?: DeliveredWhy };
+export type PaymentReceipt = { at: number; for: string; cents: number; to: string; via?: "order" | "account"; tried?: string; why?: DeliveredWhy; pending?: true };
 
 export type OrderStatus = "hold" | "new" | "confirmed" | "made" | "out" | "done" | "canceled";
 
@@ -720,6 +720,13 @@ type Store = {
   addOrderTopUp(id: string, p: OrderPayment): Promise<void>;
   /** Appends a payment receipt's record (payment-receipt.ts). */
   addPaymentReceipt(id: string, r: PaymentReceipt): Promise<void>;
+  /** THE CLAIM: appends a pending record for this payment only when the
+      order has no record for it yet, in one statement. True for the one
+      caller that claimed it; two callers at once (Square's created and
+      updated notices together) get one true between them, so one email. */
+  claimPaymentReceipt(id: string, r: PaymentReceipt): Promise<boolean>;
+  /** Replaces the pending record for this payment with how it went. */
+  settlePaymentReceipt(id: string, r: PaymentReceipt): Promise<void>;
   /** A partial refund the shop gave back, recorded here. Guarded on the
       stored state: appended only while that much is still owed back, so a
       double tap or two devices record it once. True when written. */
@@ -1038,6 +1045,16 @@ const memoryStore: Store = {
   async addPaymentReceipt(id, r) {
     const o = bag().orders.get(id);
     if (o) o.paymentReceipts = [...(o.paymentReceipts ?? []), r];
+  },
+  async claimPaymentReceipt(id, r) {
+    const o = bag().orders.get(id);
+    if (!o || (o.paymentReceipts ?? []).some((x) => x.for === r.for)) return false;
+    o.paymentReceipts = [...(o.paymentReceipts ?? []), r];
+    return true;
+  },
+  async settlePaymentReceipt(id, r) {
+    const o = bag().orders.get(id);
+    if (o) o.paymentReceipts = [...(o.paymentReceipts ?? []).filter((x) => !(x.for === r.for && x.pending)), r];
   },
   async addOrderRefund(id, r) {
     const o = bag().orders.get(id);
@@ -1609,6 +1626,25 @@ const postgresStore: Store = {
     await pool.query(
       `UPDATE workroom_orders SET data = data || jsonb_build_object('paymentReceipts', COALESCE(data->'paymentReceipts', '[]'::jsonb) || $2::jsonb) WHERE id = $1`,
       [id, JSON.stringify([r])],
+    );
+  },
+  async claimPaymentReceipt(id, r) {
+    const pool = await pgPool();
+    const w = await pool.query(
+      `UPDATE workroom_orders SET data = data || jsonb_build_object('paymentReceipts', COALESCE(data->'paymentReceipts', '[]'::jsonb) || $2::jsonb)
+       WHERE id = $1 AND NOT (COALESCE(data->'paymentReceipts', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('for', $3::text))) RETURNING id`,
+      [id, JSON.stringify([r]), r.for],
+    );
+    return w.rows.length > 0;
+  },
+  async settlePaymentReceipt(id, r) {
+    const pool = await pgPool();
+    await pool.query(
+      `UPDATE workroom_orders SET data = data || jsonb_build_object('paymentReceipts',
+         (SELECT COALESCE(jsonb_agg(e), '[]'::jsonb) FROM jsonb_array_elements(COALESCE(data->'paymentReceipts', '[]'::jsonb)) e
+          WHERE NOT (e->>'for' = $2 AND e ? 'pending')) || $3::jsonb)
+       WHERE id = $1`,
+      [id, r.for, JSON.stringify([r])],
     );
   },
   async addOrderRefund(id, r) {

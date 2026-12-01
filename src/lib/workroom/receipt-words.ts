@@ -5,13 +5,14 @@ import { site } from "@/lib/site";
  * Accounts tab (2026-12-01). One wording for the line at the top of a
  * screen and the line on an order, the delivered note's pattern.
  */
-export type ReceiptLike = { at?: number; to: string; via?: "order" | "account"; tried?: string; why?: "none" | "lookup" | "mail-off" | "refused"; cents?: number };
+export type ReceiptLike = { at?: number; to: string; via?: "order" | "account"; tried?: string; why?: "none" | "lookup" | "mail-off" | "refused"; cents?: number; pending?: true };
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const stamp = (ms: number) => new Date(ms).toLocaleString("en-US", { timeZone: site.timeZone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export function receiptWord(r: ReceiptLike, onOrder: boolean): string {
   const what = onOrder && r.cents ? `The payment receipt for ${dollars(r.cents)}` : "The payment receipt";
+  if (r.pending) return `${what} is being sent.`;
   if (r.to) {
     return onOrder
       ? `Payment receipt${r.cents ? ` for ${dollars(r.cents)}` : ""} emailed to ${r.to}${r.via === "account" ? " (the account's email on file)" : ""}${r.at ? `, ${stamp(r.at)}` : ""}.`
