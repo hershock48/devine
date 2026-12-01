@@ -5,6 +5,7 @@ import { site } from "@/lib/site";
 import { balanceCents, collectedCents, grossPaidCents, isDeliveryLine, isTaxLine, owedNowCents, paidByHandOnly, paidInParts, payWord, refundedCents, squareMoney, zipFeeCentsToAppend, refundableCents, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
 import { field, money, phoneKey, textButton, MemoryWarning, PinGate, RemoveDuplicate } from "@/components/workroom/ui";
 import PayControls, { ApplyCredit, ReversedNote, TakeBack, parseDollars } from "@/components/workroom/PayControls";
+import { receiptWord, receiptsWord, type ReceiptLike } from "@/lib/workroom/receipt-words";
 
 /**
  * HOUSE ACCOUNTS (Katy, 2026-10-14, and the proposal's "who owes what"):
@@ -56,6 +57,8 @@ type Order = {
   thirdParty?: boolean;
   takenBy?: string;
   poNumber?: string;
+  /** The payment receipts emailed (2026-12-01). */
+  paymentReceipts?: (ReceiptLike & { for: string })[];
 };
 
 type Account = {
@@ -264,12 +267,12 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...(reached.length >= 2 ? { ids: reached } : { id: reached[0] }), method: kind, amountCents: amount, checkNumber: kind === "check" ? checkNo.trim() : undefined }),
       });
-      const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string; receipts?: ReceiptLike[] } | null;
       if (!r.ok || !d?.ok) setError(d?.error || "That did not save.");
       else {
         setOpen(false);
         setCheckNo("");
-        onDone(`${money(amount / 100)} recorded on ${reached.length} order${reached.length === 1 ? "" : "s"} for ${a.business || a.name}${over > 0 ? `; ${money(over / 100)} of it is credit on ${shares[shares.length - 1].o.number}` : ""}.`);
+        onDone(`${money(amount / 100)} recorded on ${reached.length} order${reached.length === 1 ? "" : "s"} for ${a.business || a.name}${over > 0 ? `; ${money(over / 100)} of it is credit on ${shares[shares.length - 1].o.number}` : ""}.${d.receipts?.length ? ` ${receiptsWord(d.receipts)}` : ""}`);
       }
     } catch {
       setError("The connection dropped. Reload the accounts and look before recording it again.");
@@ -353,6 +356,8 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
   const [showSettled, setShowSettled] = useState(false);
   const [find, setFind] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
+  const [receiptBusy, setReceiptBusy] = useState<string | null>(null);
+  const [receiptError, setReceiptError] = useState<Record<string, string>>({});
   /** Per account: "sending", or the time it went, or an error line. */
   const [sent, setSent] = useState<Record<string, { at?: string; error?: string; busy?: boolean }>>({});
   /** The change to hand back after cash on an account order: said here,
@@ -462,6 +467,28 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
     if (!r.ok || !d?.ok) throw new Error(d?.error || "That did not remove.");
     setChangeNote(`${o.number} is off the books as written up twice. The owner's dashboard can put it back.`);
     await pull();
+  }
+
+  /** The newest payment's receipt, sent again or late (2026-12-01). What
+      became of it lands on the row with the others after the refresh. */
+  async function emailReceipt(o: Order): Promise<void> {
+    setReceiptBusy(o.id);
+    setReceiptError((e) => ({ ...e, [o.id]: "" }));
+    try {
+      const r = await fetch("/api/workroom/accounts/receipt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: o.id }),
+      });
+      const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string; receipts?: ReceiptLike[] } | null;
+      if (!r.ok || !d?.ok) setReceiptError((e) => ({ ...e, [o.id]: d?.error || "That did not send." }));
+      else setChangeNote(`${o.number}: ${receiptsWord(d.receipts)}`);
+      await pull().catch(() => {});
+    } catch {
+      setReceiptError((e) => ({ ...e, [o.id]: "The connection dropped. Reload and look at the order before sending again." }));
+    } finally {
+      setReceiptBusy(null);
+    }
   }
 
   async function copyInvoice(a: Account, o: Order) {
@@ -598,6 +625,21 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
                       {[o.payment, ...(o.topUps ?? [])].filter((p): p is Payment => !!p).map((p) => `${money(p.totalCents / 100)} by ${payWord(p)}, ${when(p.at)}`).join(" · ")}
                     </p>
                   )}
+                  {/* THE PAYMENT RECEIPTS (Katy, 2026-12-01): each as it went,
+                      and a way to send one again or late. */}
+                  {(o.paymentReceipts ?? []).map((r, i) => (
+                    <p key={`${r.for}-${i}`} className={r.to ? "muted" : undefined} style={{ margin: "2px 0 0", fontSize: 13.5, ...(r.to ? {} : { color: "var(--rose-ink)", fontWeight: 600 }) }}>
+                      {receiptWord(r, true)}
+                    </p>
+                  ))}
+                  {o.status !== "canceled" && [o.payment, ...(o.topUps ?? [])].some((p) => p && p.via !== "credit" && p.totalCents > 0) && (
+                    <p style={{ margin: "4px 0 0", display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", fontSize: 14 }}>
+                      <button type="button" disabled={receiptBusy === o.id} onClick={() => emailReceipt(o)} style={{ ...textButton, fontSize: 14 }}>
+                        {receiptBusy === o.id ? "Sending…" : (o.paymentReceipts ?? []).some((r) => r.to) ? "Email the payment receipt again" : "Email a payment receipt"}
+                      </button>
+                      {receiptError[o.id] && <span role="alert" style={{ color: "var(--rose-ink)", fontWeight: 600 }}>{receiptError[o.id]}</span>}
+                    </p>
+                  )}
                   {/* Paid for more than its ticket: the difference is credit,
                       and it can go onto another order this account owes on. */}
                   {o.status !== "canceled" && o.payment && balanceCents(o) < 0 && (
@@ -656,8 +698,9 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
                       squareMoney={squareMoney(o)}
                       refundedCents={backCents(o)}
                       movedCents={movedCents(o)}
+                      receiptsTo={(o.paymentReceipts ?? []).filter((r) => r.to).map((r) => r.to)}
                       onPaid={(_m, _c, out) => {
-                        setChangeNote(out?.changeCents ? `Change ${money(out.changeCents / 100)} back to the customer (${o.number}).` : "");
+                        setChangeNote([out?.changeCents ? `Change ${money(out.changeCents / 100)} back to the customer (${o.number}).` : "", receiptsWord(out?.receipts)].filter(Boolean).join(" "));
                         pull().catch(() => {});
                       }}
                     />
@@ -665,7 +708,7 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
                   {/* Recorded by mistake? One place on the row whatever the
                       order owes, so its answer survives the refresh. */}
                   <ReversedNote reversed={o.reversedPayments ?? []} />
-                  {(!paidByHandOnly(o) || creditOn(o)) && <TakeBack orderId={o.id} number={o.number} payments={takeBackablePayments(o)} onDone={() => pull().catch(() => {})} />}
+                  {(!paidByHandOnly(o) || creditOn(o)) && <TakeBack orderId={o.id} number={o.number} payments={takeBackablePayments(o)} onDone={() => pull().catch(() => {})} receipts={o.paymentReceipts} />}
                 </li>
               );
             })}

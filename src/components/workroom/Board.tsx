@@ -9,6 +9,7 @@ import { INITIALS_ERROR, InitialsInput, field, isInitials, labelText, money, pho
 import { balanceCents, clock12, collectedCents, grossPaidCents, HISTORY_DAYS, isDeliveryLine, isTaxLine, normalizeVariety, owedNowCents, paidByHandOnly, paidInParts, payWord, printPaperFor, refundableCents, refundedCents, squareMoney, taxFor, waitingToPrint, zipFeeCentsToAppend, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
 import PayControls, { ApplyCredit, CashTendered, ReversedNote, TakeBack, changeFor } from "@/components/workroom/PayControls";
 import RefundControl from "@/components/workroom/Refund";
+import { anyReceiptMissed, receiptWord, receiptsWord, type ReceiptLike } from "@/lib/workroom/receipt-words";
 
 /**
  * The order board. Adapted from the pjs kitchen screen, at florist pace:
@@ -67,6 +68,8 @@ type Order = {
   poNumber?: string;
   /** What became of the delivered note (2026-11-19); empty `to`: none went. */
   deliveredNote?: DeliveredNote;
+  /** The payment receipts emailed on an account order (2026-12-01). */
+  paymentReceipts?: (ReceiptLike & { for: string })[];
   billTo?: BillTo;
   batchId?: string;
   canceledFrom?: string;
@@ -236,10 +239,25 @@ function DeliveredLine({ o }: { o: Order }) {
     </p>
   );
 }
+/** The payment receipts emailed on an account order, newest last, each
+    as it went; one that did not go in the warning color (2026-12-01). */
+function ReceiptLines({ o }: { o: Order }) {
+  const rs = o.paymentReceipts ?? [];
+  if (!rs.length) return null;
+  return (
+    <>
+      {rs.map((r, i) => (
+        <p key={`${r.for}-${i}`} className={r.to ? "muted" : undefined} style={{ margin: 0, fontSize: 14, ...(r.to ? {} : { color: "var(--rose-ink)", fontWeight: 600 }) }}>
+          {receiptWord(r, true)}
+        </p>
+      ))}
+    </>
+  );
+}
 /** A payment recorded by mistake, taken back from a finished row. */
 function ClosedTakeBack({ o }: { o: Order }) {
   const { refresh } = useContext(BoardCtx);
-  return <TakeBack orderId={o.id} number={o.number} payments={takeBackablePayments(o)} onDone={refresh} />;
+  return <TakeBack orderId={o.id} number={o.number} payments={takeBackablePayments(o)} onDone={refresh} receipts={o.paymentReceipts} />;
 }
 /** Move an overpaid order's credit onto another order the same customer owes on. */
 function CardCredit({ o }: { o: Order }) {
@@ -351,8 +369,10 @@ export default function Board({ initialAuthed }: { initialAuthed: boolean }) {
       card's own line can vanish with the refresh when the order changes
       bucket (an out-the-door order paid at pickup goes to Finished), so
       the figure is said where it survives. */
-  const paid = (changeCents?: number | null) => {
-    if (changeCents) setNotice(`Change ${money(changeCents / 100)} back to the customer.`);
+  const paid = (changeCents?: number | null, receipts?: ReceiptLike[]) => {
+    // On an account order, what became of its payment receipt (2026-12-01).
+    const said = [changeCents ? `Change ${money(changeCents / 100)} back to the customer.` : "", receiptsWord(receipts)].filter(Boolean).join(" ");
+    if (said) setNotice(said, anyReceiptMissed(receipts));
     return pull();
   };
   /** Counts the pulls that follow an action (every pull but the 30-second
@@ -878,6 +898,7 @@ function ClosedList({
                 {o.madeBy ? ` · made by ${o.madeBy}` : ""}
               </p>
               <DeliveredLine o={o} />
+              <ReceiptLines o={o} />
               {o.status === "canceled" && onUncancel && <Uncancel o={o} onUncancel={onUncancel} />}
               {onRemove && removable(o) && (
                 <p style={{ margin: "8px 0 0" }}>
@@ -966,7 +987,7 @@ function Bucket({
   /** After a payment: refresh, and the change to hand back when cash
       was given (PayControls), so the board can say it even when the card
       moves bucket and remounts. */
-  onPaid: (changeCents?: number | null) => Promise<void>;
+  onPaid: (changeCents?: number | null, receipts?: ReceiptLike[]) => Promise<void>;
   onRefunded?: (id: string) => void;
   onFee?: (id: string, fee: number) => Promise<void>;
   onUncancel?: (id: string) => Promise<void>;
@@ -1430,7 +1451,7 @@ function OrderCard({
   /** After a payment: refresh, and the change to hand back when cash
       was given (PayControls), so the board can say it even when the card
       moves bucket and remounts. */
-  onPaid: (changeCents?: number | null) => Promise<void>;
+  onPaid: (changeCents?: number | null, receipts?: ReceiptLike[]) => Promise<void>;
   onRefunded?: (id: string) => void;
   onFee?: (id: string, fee: number) => Promise<void>;
   onUncancel?: (id: string) => Promise<void>;
@@ -1855,7 +1876,8 @@ function OrderCard({
           refundedCents={refundedCents(o) - movedOf(o)}
           movedCents={movedOf(o)}
           batch={batch}
-          onPaid={(_m, _c, out) => onPaid(out?.changeCents ?? null).catch(() => {})}
+          receiptsTo={(o.paymentReceipts ?? []).filter((r) => r.to).map((r) => r.to)}
+          onPaid={(_m, _c, out) => onPaid(out?.changeCents ?? null, out?.receipts).catch(() => {})}
         />
       )}
       <div style={{ margin: "6px 0 0" }}>
@@ -1866,6 +1888,7 @@ function OrderCard({
           by-hand-only undo above covers an order paid only by hand. */}
       <ReversedNote reversed={o.reversedPayments ?? []} />
       <DeliveredLine o={o} />
+      <ReceiptLines o={o} />
       {(!paidByHandOnly(o) || creditOn(o)) && <ClosedTakeBack o={o} />}
 
       {/* Keyed by status so a half-finished cancel confirm or initials

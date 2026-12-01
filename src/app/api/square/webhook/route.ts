@@ -4,6 +4,7 @@ import { getCatalog } from "@/lib/catalog-live";
 import { square, type SquareConfig } from "@/lib/square/client";
 import { resolveSquare } from "@/lib/square/oauth";
 import { getStore, type SquareSale, type SquareSaleLine } from "@/lib/workroom/store";
+import { receiptsAfterPayment } from "@/lib/workroom/payment-receipt";
 
 /**
  * Sales in: Square calls this URL when a payment changes, and completed
@@ -223,6 +224,8 @@ export async function POST(req: Request) {
           // nothing to do
         } else if (order && !order.payment && order.status !== "hold") {
           await getStore().setOrderPayment(workroomOrderId, record);
+          // An account order paid at the register gets its receipt too.
+          if (order.account) await receiptsAfterPayment([workroomOrderId], payment.id);
         } else if (order && order.payment && order.status !== "hold") {
           const known = order.payment.squarePaymentId === payment.id || (order.topUps ?? []).some((t) => t.squarePaymentId === payment.id);
           // A bare "Paid another way" mark only: a check keeps its number,
@@ -242,6 +245,7 @@ export async function POST(req: Request) {
             // register) is added as a top-up, never dropped, so the
             // balance the card shows is what was really collected.
             await getStore().addOrderTopUp(workroomOrderId, record);
+            if (order.account) await receiptsAfterPayment([workroomOrderId], payment.id);
           }
         }
       } catch (err) {

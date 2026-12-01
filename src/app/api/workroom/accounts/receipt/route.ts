@@ -1,0 +1,29 @@
+import { NextResponse } from "next/server";
+import { isWorkroomAuthed } from "@/lib/workroom/auth";
+import { paymentKey, sendReceiptsFor } from "@/lib/workroom/payment-receipt";
+import { getStore } from "@/lib/workroom/store";
+
+/**
+ * A PAYMENT RECEIPT, SENT AGAIN OR SENT LATE (2026-12-01). The receipt goes
+ * by itself when a payment is recorded on an account order; this is for the
+ * one that did not reach anyone (no email on file at the time, the mailbox
+ * down) or that the customer asks for again. The newest payment on the
+ * order, to the address the order or its account has now.
+ */
+export const runtime = "nodejs";
+
+export async function POST(req: Request) {
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  const p = (await req.json().catch(() => null)) as { id?: unknown } | null;
+  const id = typeof p?.id === "string" ? p.id : "";
+  if (!id) return NextResponse.json({ error: "Malformed." }, { status: 400 });
+  const o = await getStore().getOrder(id);
+  if (!o) return NextResponse.json({ error: "No such order." }, { status: 404 });
+  if (!o.account) return NextResponse.json({ error: "Receipts go to account orders; this one is not on account." }, { status: 409 });
+  const pays = [o.payment, ...(o.topUps ?? [])].filter((q): q is NonNullable<typeof q> => !!q && q.via !== "credit" && q.totalCents - q.feeCents > 0);
+  const last = pays.sort((a, b) => b.at - a.at)[0];
+  if (!last) return NextResponse.json({ error: "No payment is on this order to send a receipt for." }, { status: 409 });
+  const receipts = await sendReceiptsFor([id], paymentKey(last), { again: true });
+  if (!receipts.length) return NextResponse.json({ error: "That did not send. Reload and look at the order." }, { status: 409 });
+  return NextResponse.json({ ok: true, receipts });
+}

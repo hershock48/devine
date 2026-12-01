@@ -45,6 +45,9 @@ import type { Category, Product } from "@/lib/catalog";
     refused the send. Each is said in its own words on the board. */
 export type DeliveredWhy = "none" | "lookup" | "mail-off" | "refused";
 
+/** One payment receipt as it went; see WorkroomOrder.paymentReceipts. */
+export type PaymentReceipt = { at: number; for: string; cents: number; to: string; via?: "order" | "account"; tried?: string; why?: DeliveredWhy };
+
 export type OrderStatus = "hold" | "new" | "confirmed" | "made" | "out" | "done" | "canceled";
 
 export type WorkroomLine = {
@@ -254,6 +257,12 @@ export type WorkroomOrder = {
       order had no email of its own and the note went to the email on file
       for its account. */
   deliveredNote?: { at: number; to: string; via?: "order" | "account"; tried?: string; why?: DeliveredWhy };
+  /** THE PAYMENT RECEIPTS, as they went (Katy, 2026-12-01: "when we get a
+      payment on account, when it's paid it sends them an email with the
+      invoice marked paid"). One per payment receipted, plus one per send
+      again. `for` names the payment (lib/workroom/payment-receipt.ts
+      paymentKey); an empty `to` means none went, `why` says why. */
+  paymentReceipts?: PaymentReceipt[];
   /** WHERE THE BILL GOES (Katy, 2026-11-09: "need to add billing address
       for customer"), when it is not where the flowers go. Printed on the
       invoice; a returning customer's next write-up starts with it. */
@@ -404,7 +413,7 @@ export type Quote = {
  */
 /** The keys only payment paths write. An edit (replaceOrder) keeps them as
     the row holds them. */
-const MONEY_KEYS = ["payment", "topUps", "refunds", "reversedPayments"] as const;
+const MONEY_KEYS = ["payment", "topUps", "refunds", "reversedPayments", "deliveredNote", "paymentReceipts"] as const;
 
 export type SquareSaleLine = {
   slug: string | null;
@@ -691,9 +700,11 @@ type Store = {
   /** The whole row, rewritten: editing an order that is on hold or not yet
       made (2026-10-12). The route decides what may be edited; the store
       writes what it is handed, EXCEPT the money (payment, topUps, refunds,
-      reversedPayments), which is kept as the row holds it at the moment of
-      writing. An edit never carries money, and a payment, refund or
-      take-back landing while the edit was being read must not be undone. */
+      reversedPayments) and what the money and the van sent (deliveredNote,
+      paymentReceipts), which are kept as the row holds them at the moment
+      of writing. An edit never carries these, and a payment, refund,
+      take-back or receipt landing while the edit was being read must not
+      be undone. */
   replaceOrder(o: WorkroomOrder): Promise<void>;
   /** Square payment ids of every payment taken back as recorded by mistake.
       The Dashboard leaves them out of what was taken. */
@@ -707,6 +718,8 @@ type Store = {
   setOrderPayment(id: string, p: OrderPayment): Promise<void>;
   /** A further payment on an order already paid once (a balance after an edit). */
   addOrderTopUp(id: string, p: OrderPayment): Promise<void>;
+  /** Appends a payment receipt's record (payment-receipt.ts). */
+  addPaymentReceipt(id: string, r: PaymentReceipt): Promise<void>;
   /** A partial refund the shop gave back, recorded here. Guarded on the
       stored state: appended only while that much is still owed back, so a
       double tap or two devices record it once. True when written. */
@@ -1021,6 +1034,10 @@ const memoryStore: Store = {
     if (!o) return;
     if (!o.payment) o.payment = p;
     else o.topUps = [...(o.topUps ?? []), p];
+  },
+  async addPaymentReceipt(id, r) {
+    const o = bag().orders.get(id);
+    if (o) o.paymentReceipts = [...(o.paymentReceipts ?? []), r];
   },
   async addOrderRefund(id, r) {
     const o = bag().orders.get(id);
@@ -1585,6 +1602,13 @@ const postgresStore: Store = {
          THEN data || jsonb_build_object('payment', $3::jsonb)
          ELSE data || jsonb_build_object('topUps', COALESCE(data->'topUps', '[]'::jsonb) || $2::jsonb) END WHERE id = $1`,
       [id, JSON.stringify([p]), JSON.stringify(p)],
+    );
+  },
+  async addPaymentReceipt(id, r) {
+    const pool = await pgPool();
+    await pool.query(
+      `UPDATE workroom_orders SET data = data || jsonb_build_object('paymentReceipts', COALESCE(data->'paymentReceipts', '[]'::jsonb) || $2::jsonb) WHERE id = $1`,
+      [id, JSON.stringify([r])],
     );
   },
   async addOrderRefund(id, r) {

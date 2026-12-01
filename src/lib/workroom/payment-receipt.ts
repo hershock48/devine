@@ -1,0 +1,105 @@
+import "server-only";
+import { accountEmailFor, ownEmail } from "@/lib/workroom/account-email";
+import { sendPaymentReceipt } from "@/lib/workroom/receipt-mail";
+import { getStore, type DeliveredWhy, type OrderPayment, type WorkroomOrder } from "@/lib/workroom/store";
+
+/**
+ * THE PAYMENT RECEIPT, decided and sent (Katy, 2026-12-01). Called by
+ * whatever wrote a payment onto orders: the pay route (the board, the
+ * Accounts tab's check) and the Square webhook (a ring at the register).
+ * Only the writer calls it, and each payment is written once, so each
+ * payment is receipted once; a receipt already on the order for the same
+ * payment is skipped too, for a retried request.
+ *
+ * WHICH PAYMENTS: money in, on an order that is on account. Not credit
+ * moved from another order (no new money came in), not a $0 settling
+ * record, not an order canceled or removed.
+ *
+ * TO WHOM: the order's own email, else the account's email on file (the
+ * delivered note's rule). Orders paid by one payment that go to one
+ * address share one email.
+ */
+
+/** One payment's identity on an order: its Square payment, or for a
+    by-hand mark (no Square id) the instant it was recorded. */
+export const paymentKey = (p: { at: number; squarePaymentId?: string }): string => p.squarePaymentId || `at:${p.at}`;
+
+export type ReceiptOutcome = { to: string; via: "order" | "account"; tried?: string; why?: DeliveredWhy; numbers: string[]; cents: number };
+
+export async function sendReceiptsFor(ids: string[], key: string, opts: { again?: boolean } = {}): Promise<ReceiptOutcome[]> {
+  const store = getStore();
+  const found: { o: WorkroomOrder; p: OrderPayment }[] = [];
+  for (const id of [...new Set(ids)]) {
+    const o = await store.getOrder(id);
+    if (!o || !o.account || o.voided || o.status === "canceled") continue;
+    const p = [o.payment, ...(o.topUps ?? [])].find((q): q is OrderPayment => !!q && paymentKey(q) === key);
+    if (!p || p.via === "credit" || p.totalCents - p.feeCents <= 0) continue;
+    if (!opts.again && (o.paymentReceipts ?? []).some((r) => r.for === key)) continue;
+    found.push({ o, p });
+  }
+  if (!found.length) return [];
+
+  type Group = { to: string; via: "order" | "account"; why?: DeliveredWhy; items: { o: WorkroomOrder; p: OrderPayment }[] };
+  const groups = new Map<string, Group>();
+  for (const x of found) {
+    let to = ownEmail(x.o);
+    let via: "order" | "account" = "order";
+    let why: DeliveredWhy | undefined;
+    if (!to) {
+      via = "account";
+      try {
+        to = await accountEmailFor(x.o);
+      } catch (err) {
+        console.error(`[devine] payment receipt for ${x.o.number}: the account's email could not be read`, err);
+        why = "lookup";
+      }
+    }
+    if (!to && !why) why = "none";
+    const k = to ? `to:${to.toLowerCase()}` : `why:${why}:${via}`;
+    const g = groups.get(k) ?? { to, via, why, items: [] };
+    g.items.push(x);
+    groups.set(k, g);
+  }
+
+  const out: ReceiptOutcome[] = [];
+  for (const g of groups.values()) {
+    const sent = g.to ? await sendPaymentReceipt({ to: g.to, items: g.items }) : null;
+    const went = sent === "sent";
+    const why: DeliveredWhy | undefined = went ? undefined : g.to ? (sent === "unconfigured" ? "mail-off" : "refused") : g.why;
+    const at = Date.now();
+    for (const x of g.items) {
+      await store
+        .addPaymentReceipt(x.o.id, {
+          at,
+          for: key,
+          cents: x.p.totalCents - x.p.feeCents,
+          to: went ? g.to : "",
+          via: g.via,
+          ...(g.to && !went ? { tried: g.to } : {}),
+          ...(why ? { why } : {}),
+        })
+        .catch((err) => console.error(`[devine] payment receipt for ${x.o.number}: the record was not written`, err));
+    }
+    out.push({
+      to: went ? g.to : "",
+      via: g.via,
+      ...(g.to && !went ? { tried: g.to } : {}),
+      ...(why ? { why } : {}),
+      numbers: g.items.map((x) => x.o.number),
+      cents: g.items.reduce((t, x) => t + x.p.totalCents - x.p.feeCents, 0),
+    });
+  }
+  return out;
+}
+
+/** The same, for a caller whose own answer must not depend on it: a
+    payment already recorded is never reported as failed because its
+    receipt could not be worked out. */
+export async function receiptsAfterPayment(ids: string[], key: string): Promise<ReceiptOutcome[]> {
+  try {
+    return await sendReceiptsFor(ids, key);
+  } catch (err) {
+    console.error(`[devine] payment receipts for ${ids.join(", ")} not worked out:`, err);
+    return [];
+  }
+}
