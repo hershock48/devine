@@ -12,7 +12,9 @@ const stamp = (ms: number) => new Date(ms).toLocaleString("en-US", { timeZone: s
 
 export function receiptWord(r: ReceiptLike, onOrder: boolean): string {
   const what = onOrder && r.cents ? `The payment receipt for ${dollars(r.cents)}` : "The payment receipt";
-  if (r.pending) return `${what} is being sent.`;
+  // A send takes seconds. One still marked as sending after two minutes
+  // stopped partway (the server went down mid-send): said so, to send again.
+  if (r.pending) return r.at && Date.now() - r.at > 120_000 ? `${what} may not have gone: it stopped partway. Send it again to be sure.` : `${what} is being sent.`;
   if (r.to) {
     return onOrder
       ? `Payment receipt${r.cents ? ` for ${dollars(r.cents)}` : ""} emailed to ${r.to}${r.via === "account" ? " (the account's email on file)" : ""}${r.at ? `, ${stamp(r.at)}` : ""}.`
