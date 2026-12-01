@@ -32,6 +32,9 @@ const c$ = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimu
 const oneLine = (s: string | undefined) => (s ?? "").replace(/\s+/g, " ").trim();
 const day = (ms: number) => new Date(ms).toLocaleDateString("en-US", { timeZone: site.timeZone, month: "long", day: "numeric", year: "numeric" });
 const dayShort = (ms: number) => new Date(ms).toLocaleDateString("en-US", { timeZone: site.timeZone, month: "short", day: "numeric", year: "numeric" });
+// The date the flowers were for, as the ticket and the invoice say it: an
+// order's `date` is its delivery or pickup day, not when it was written up.
+const forDay = (o: WorkroomOrder) => `${o.fulfillment === "delivery" ? "Delivery" : "Pickup"} ${orderedOn(o.date)}`;
 const orderedOn = (iso: string) => (/^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(iso + "T12:00:00").toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) : iso);
 const net = (p: OrderPayment) => p.totalCents - p.feeCents;
 const isThis = (q: OrderPayment, p: OrderPayment) => (p.squarePaymentId ? q.squarePaymentId === p.squarePaymentId : q.at === p.at && q.method === p.method);
@@ -48,12 +51,19 @@ function orderRows(o: WorkroomOrder, p: OrderPayment) {
   const fee = zipFeeCentsToAppend(o);
   if (fee > 0) extras.push({ label: "Delivery", cents: fee });
   const total = Math.round(o.subtotal * 100) + fee;
-  const pays = [o.payment, ...(o.topUps ?? [])].filter((q): q is OrderPayment => !!q);
-  return { bal, items, extras, total, pays, thisOne: (q: OrderPayment) => isThis(q, p) };
+  // A $0 record (a $0 ticket settled) is no payment to show.
+  const pays = [o.payment, ...(o.topUps ?? [])].filter((q): q is OrderPayment => !!q && net(q) !== 0);
+  // A ring at the register over the ticket (a tip, a rounded-up ring) is
+  // the register's business and not owed back (derive.ts balanceCents), so
+  // the rows say so instead of not adding up to the balance.
+  const backCents = (o.refunds ?? []).reduce((t, r) => t + (r.kept ? 0 : r.cents), 0);
+  const raw = total - pays.reduce((t, q) => t + net(q), 0) + backCents;
+  const over = bal >= 0 && raw < bal ? bal - raw : 0;
+  return { bal, items, extras, total, pays, over, thisOne: (q: OrderPayment) => isThis(q, p) };
 }
 
 function orderHtml(o: WorkroomOrder, p: OrderPayment): string {
-  const { bal, items, extras, total, pays, thisOne } = orderRows(o, p);
+  const { bal, items, extras, total, pays, over, thisOne } = orderRows(o, p);
   const td = `padding:6px 0;border-bottom:1px solid ${LINE};font:14px/1.45 ${SANS};color:${INK};vertical-align:top;`;
   const amt = `padding:6px 0 6px 14px;border-bottom:1px solid ${LINE};font:14px/1.45 ${SANS};color:${INK};white-space:nowrap;text-align:right;vertical-align:top;`;
   const row = (label: string, value: string, style = "") => `<tr><td style="${td}${style}">${label}</td><td align="right" style="${amt}${style}">${value}</td></tr>`;
@@ -62,7 +72,7 @@ function orderHtml(o: WorkroomOrder, p: OrderPayment): string {
       ? `<span style="display:inline-block;padding:3px 9px;border:2px solid ${ROSE};color:${ROSE};font:700 12px/1.3 ${SANS};letter-spacing:.12em;text-transform:uppercase;">Payment received · ${esc(c$(bal))} still due</span>`
       : `<span style="display:inline-block;padding:3px 9px;border:2px solid ${GREEN};color:${GREEN};font:700 12px/1.3 ${SANS};letter-spacing:.12em;text-transform:uppercase;">Paid in full</span>`;
   const po = oneLine(o.poNumber);
-  const facts = [`Order no. <strong>${esc(o.number)}</strong>`, po ? `PO no. <strong>${esc(po)}</strong>` : "", `Ordered ${esc(orderedOn(o.date))}`, o.recipient && o.recipient !== o.name ? `For ${esc(o.recipient)}` : ""]
+  const facts = [`Order no. <strong>${esc(o.number)}</strong>`, po ? `PO no. <strong>${esc(po)}</strong>` : "", esc(forDay(o)), o.recipient && o.recipient !== o.name ? `For ${esc(o.recipient)}` : ""]
     .filter(Boolean)
     .join("<br>");
   const body = [
@@ -78,6 +88,7 @@ function orderHtml(o: WorkroomOrder, p: OrderPayment): string {
         : row(`Paid${esc(q.via === "credit" ? `, ${q.note || "credit from another order"}` : how(q))}, ${esc(dayShort(q.at))}`, `−${esc(c$(net(q)))}`, `color:${MUTED};`),
     ),
     ...(o.refunds ?? []).map((r) => row(esc(`${r.how === "transfer" ? r.note : `Refunded${r.kept && r.note ? ` (${r.note})` : ""}`}, ${dayShort(r.at)}`), esc(r.kept ? `(${c$(r.cents)})` : c$(r.cents)), `color:${MUTED};`)),
+    ...(over > 0 ? [row(esc("Over the ticket at the shop (a tip or rounding)"), esc(`+${c$(over)}`), `color:${MUTED};`)] : []),
     bal < 0
       ? row("<strong>Credit on this order</strong>", `<strong>${esc(c$(-bal))}</strong>`, "border-bottom:0;")
       : row("<strong>Balance due</strong>", `<strong>${esc(c$(bal))}</strong>`, "border-bottom:0;"),
@@ -87,16 +98,17 @@ function orderHtml(o: WorkroomOrder, p: OrderPayment): string {
 }
 
 function orderText(o: WorkroomOrder, p: OrderPayment): string {
-  const { bal, items, extras, total, pays, thisOne } = orderRows(o, p);
+  const { bal, items, extras, total, pays, over, thisOne } = orderRows(o, p);
   const po = oneLine(o.poNumber);
   return [
-    `Order no. ${o.number}${po ? `  PO no. ${po}` : ""}  Ordered ${orderedOn(o.date)}${o.recipient && o.recipient !== o.name ? `  For ${o.recipient}` : ""}`,
+    `Order no. ${o.number}${po ? `  PO no. ${po}` : ""}  ${forDay(o)}${o.recipient && o.recipient !== o.name ? `  For ${o.recipient}` : ""}`,
     bal > 0 ? `PAYMENT RECEIVED, ${c$(bal)} STILL DUE` : "PAID IN FULL",
     ...items.map((x) => `  ${x.label}  ${c$(x.cents)}`),
     ...extras.map((x) => `  ${x.label}  ${c$(x.cents)}`),
     `  Total  ${c$(total)}`,
     ...pays.map((q) => `  Paid${q.via === "credit" ? `, ${q.note || "credit from another order"}` : how(q)}, ${dayShort(q.at)}${thisOne(q) ? " (this payment)" : ""}  -${c$(net(q))}`),
     ...(o.refunds ?? []).map((r) => `  ${r.how === "transfer" ? r.note : "Refunded"}, ${dayShort(r.at)}  ${r.kept ? `(${c$(r.cents)})` : c$(r.cents)}`),
+    ...(over > 0 ? [`  Over the ticket at the shop (a tip or rounding)  +${c$(over)}`] : []),
     bal < 0 ? `  Credit on this order  ${c$(-bal)}` : `  Balance due  ${c$(bal)}`,
   ].join("\n");
 }

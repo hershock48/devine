@@ -1,4 +1,5 @@
 import "server-only";
+import { after } from "next/server";
 import { accountEmailFor, ownEmail } from "@/lib/workroom/account-email";
 import { sendPaymentReceipt } from "@/lib/workroom/receipt-mail";
 import { getStore, type DeliveredWhy, type OrderPayment, type WorkroomOrder } from "@/lib/workroom/store";
@@ -25,7 +26,7 @@ import { getStore, type DeliveredWhy, type OrderPayment, type WorkroomOrder } fr
     by-hand mark (no Square id) the instant it was recorded. */
 export const paymentKey = (p: { at: number; squarePaymentId?: string }): string => p.squarePaymentId || `at:${p.at}`;
 
-export type ReceiptOutcome = { to: string; via: "order" | "account"; tried?: string; why?: DeliveredWhy; numbers: string[]; cents: number };
+export type ReceiptOutcome = { to: string; via: "order" | "account"; tried?: string; why?: DeliveredWhy; numbers: string[]; cents: number; pending?: true };
 
 export async function sendReceiptsFor(ids: string[], key: string, opts: { again?: boolean } = {}): Promise<ReceiptOutcome[]> {
   const store = getStore();
@@ -35,17 +36,27 @@ export async function sendReceiptsFor(ids: string[], key: string, opts: { again?
     if (!o || !o.account || o.voided || o.status === "canceled") continue;
     const p = [o.payment, ...(o.topUps ?? [])].find((q): q is OrderPayment => !!q && paymentKey(q) === key);
     if (!p || p.via === "credit" || p.totalCents - p.feeCents <= 0) continue;
-    if (!opts.again) {
-      // Claimed before anything is sent: of two callers at once, one goes on.
-      const claimed = await store.claimPaymentReceipt(o.id, { at: Date.now(), for: key, cents: p.totalCents - p.feeCents, to: "", pending: true });
-      if (!claimed) continue;
-    }
+    // Claimed before anything is sent: of two callers at once, one goes on.
+    // Sent again by hand: allowed for a payment already receipted, but not
+    // while one is going out or within ten seconds of one that went (a
+    // double tap, or two screens).
+    const pending = { at: Date.now(), for: key, cents: p.totalCents - p.feeCents, to: "", pending: true as const };
+    const claimed = opts.again ? await store.claimPaymentResend(o.id, pending, Date.now() - 10_000) : await store.claimPaymentReceipt(o.id, pending);
+    if (!claimed) continue;
     found.push({ o, p });
   }
   if (!found.length) return [];
 
   type Group = { to: string; via: "order" | "account"; why?: DeliveredWhy; items: { o: WorkroomOrder; p: OrderPayment }[] };
   const groups = new Map<string, Group>();
+  // One lookup per account, not per order: a check across twenty orders
+  // of one business reads the contacts once.
+  const lookups = new Map<string, Promise<string>>();
+  const lookup = (o: WorkroomOrder) => {
+    const k = (o.business ?? "").trim().toLowerCase() || `phone:${o.phone.replace(/[^0-9]/g, "").slice(-10)}`;
+    if (!lookups.has(k)) lookups.set(k, accountEmailFor(o));
+    return lookups.get(k)!;
+  };
   for (const x of found) {
     let to = ownEmail(x.o);
     let via: "order" | "account" = "order";
@@ -53,7 +64,7 @@ export async function sendReceiptsFor(ids: string[], key: string, opts: { again?
     if (!to) {
       via = "account";
       try {
-        to = await accountEmailFor(x.o);
+        to = await lookup(x.o);
       } catch (err) {
         console.error(`[devine] payment receipt for ${x.o.number}: the account's email could not be read`, err);
         why = "lookup";
@@ -73,7 +84,7 @@ export async function sendReceiptsFor(ids: string[], key: string, opts: { again?
     const why: DeliveredWhy | undefined = went ? undefined : g.to ? (sent === "unconfigured" ? "mail-off" : "refused") : g.why;
     const at = Date.now();
     for (const x of g.items) {
-      await (opts.again ? store.addPaymentReceipt.bind(store) : store.settlePaymentReceipt.bind(store))(x.o.id, {
+      await store.settlePaymentReceipt(x.o.id, {
           at,
           for: key,
           cents: x.p.totalCents - x.p.feeCents,
@@ -98,12 +109,26 @@ export async function sendReceiptsFor(ids: string[], key: string, opts: { again?
 
 /** The same, for a caller whose own answer must not depend on it: a
     payment already recorded is never reported as failed because its
-    receipt could not be worked out. */
-export async function receiptsAfterPayment(ids: string[], key: string): Promise<ReceiptOutcome[]> {
-  try {
-    return await sendReceiptsFor(ids, key);
-  } catch (err) {
+    receipt could not be worked out, and the answer to a payment never waits
+    long on a mailbox. Money has moved by now; a counter left waiting on a
+    slow send might tap again. So after eight seconds the answer goes back
+    saying the receipt is being sent, and the send finishes after it. */
+export async function receiptsAfterPayment(ids: string[], key: string, waitMs = 8_000): Promise<ReceiptOutcome[]> {
+  const work = sendReceiptsFor(ids, key).catch((err): ReceiptOutcome[] => {
     console.error(`[devine] payment receipts for ${ids.join(", ")} not worked out:`, err);
     return [];
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => {
+    timer = setTimeout(() => r(null), waitMs);
+  });
+  const first = await Promise.race([work, late]);
+  clearTimeout(timer);
+  if (first) return first;
+  try {
+    after(() => work);
+  } catch {
+    // Outside a request (a script): the promise runs on by itself.
   }
+  return [{ to: "", via: "order", pending: true, numbers: [], cents: 0 }];
 }

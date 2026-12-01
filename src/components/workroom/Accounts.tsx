@@ -356,7 +356,7 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
   const [showSettled, setShowSettled] = useState(false);
   const [find, setFind] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
-  const [receiptBusy, setReceiptBusy] = useState<string | null>(null);
+  const [receiptBusy, setReceiptBusy] = useState<Record<string, boolean>>({});
   const [receiptError, setReceiptError] = useState<Record<string, string>>({});
   /** Per account: "sending", or the time it went, or an error line. */
   const [sent, setSent] = useState<Record<string, { at?: string; error?: string; busy?: boolean }>>({});
@@ -472,7 +472,7 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
   /** The newest payment's receipt, sent again or late (2026-12-01). What
       became of it lands on the row with the others after the refresh. */
   async function emailReceipt(o: Order): Promise<void> {
-    setReceiptBusy(o.id);
+    setReceiptBusy((b) => ({ ...b, [o.id]: true }));
     setReceiptError((e) => ({ ...e, [o.id]: "" }));
     try {
       const r = await fetch("/api/workroom/accounts/receipt", {
@@ -487,7 +487,7 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
     } catch {
       setReceiptError((e) => ({ ...e, [o.id]: "The connection dropped. Reload and look at the order before sending again." }));
     } finally {
-      setReceiptBusy(null);
+      setReceiptBusy((b) => ({ ...b, [o.id]: false }));
     }
   }
 
@@ -634,8 +634,8 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
                   ))}
                   {o.status !== "canceled" && [o.payment, ...(o.topUps ?? [])].some((p) => p && p.via !== "credit" && p.totalCents - p.feeCents > 0) && (
                     <p style={{ margin: "4px 0 0", display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", fontSize: 14 }}>
-                      <button type="button" disabled={receiptBusy === o.id} onClick={() => emailReceipt(o)} style={{ ...textButton, fontSize: 14 }}>
-                        {receiptBusy === o.id ? "Sending…" : (o.paymentReceipts ?? []).some((r) => r.to) ? "Email the payment receipt again" : "Email a payment receipt"}
+                      <button type="button" disabled={!!receiptBusy[o.id]} onClick={() => emailReceipt(o)} style={{ ...textButton, fontSize: 14 }}>
+                        {receiptBusy[o.id] ? "Sending…" : (o.paymentReceipts ?? []).some((r) => r.to) ? "Email the payment receipt again" : "Email a payment receipt"}
                       </button>
                       {receiptError[o.id] && <span role="alert" style={{ color: "var(--rose-ink)", fontWeight: 600 }}>{receiptError[o.id]}</span>}
                     </p>

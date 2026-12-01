@@ -212,7 +212,7 @@ export async function POST(req: Request) {
       // here, so it gets three tries before anyone is asked to fix it.
       for (let tries = 0; ; tries++) {
         try {
-          wrote = (await record(payment)) === "wrote" || wrote;
+          wrote = (await record(payment)) !== "gone" || wrote;
           break;
         } catch (e) {
           if (method !== "credit" || tries >= 2) throw e;
@@ -297,7 +297,7 @@ export async function POST(req: Request) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       if (feeAppended) await store.setOrderLines(order.id, ticketLines, ticketSubtotal);
-      wrote = (await record(payment)) === "wrote" || wrote;
+      wrote = (await record(payment)) !== "gone" || wrote;
       boardMissed = false;
       break;
     } catch (err) {
@@ -360,8 +360,10 @@ async function recordOnce(id: string, pmt: OrderPayment): Promise<"wrote" | "kno
   // "register" ring; the counter's own record (card, cash) is the truer
   // one and replaces it when it is the first payment. (A register top-up
   // written first stays: it changes no arithmetic, only the word.)
-  // "wrote" only when this call put the payment on the order: whoever
-  // writes it sends its receipt (payment-receipt.ts), so it goes once.
+  // What it did, for the receipt: anything but "gone" means the payment is
+  // on the order now, and the receipt's claim (payment-receipt.ts) sends it
+  // once whoever asks, so a write that landed though it threw, or one the
+  // webhook made first, is still receipted, and only once.
   if (same(fresh.payment)) {
     if (fresh.payment!.method === "register" && pmt.method !== "register") {
       await store.setOrderPayment(id, pmt);
@@ -463,12 +465,12 @@ async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "che
   // One timestamp for the request: the by-hand mark's own marker, so a
   // retried write recognizes it (recordOnce).
   const at = Date.now();
-  // The orders this request wrote the payment onto, for the receipt.
+  // The orders the payment is now on, for the receipt.
   const written = new Set<string>();
   const record = async (make: (x: (typeof parts)[number]) => OrderPayment) => {
     for (const x of funded) {
       if (x.appended) await store.setOrderLines(x.o.id, x.appended.lines, x.appended.subtotal);
-      if ((await recordOnce(x.o.id, make(x))) === "wrote") written.add(x.o.id);
+      if ((await recordOnce(x.o.id, make(x))) !== "gone") written.add(x.o.id);
     }
   };
 

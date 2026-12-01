@@ -20,16 +20,15 @@ export async function POST(req: Request) {
   const o = await getStore().getOrder(id);
   if (!o) return NextResponse.json({ error: "No such order." }, { status: 404 });
   if (!o.account) return NextResponse.json({ error: "Receipts go to account orders; this one is not on account." }, { status: 409 });
+  if (o.voided) return NextResponse.json({ error: "That order was removed as written up twice, so no receipt goes for it." }, { status: 409 });
+  if (o.status === "canceled") return NextResponse.json({ error: "That order is canceled, so no receipt goes for it." }, { status: 409 });
   const pays = [o.payment, ...(o.topUps ?? [])].filter((q): q is NonNullable<typeof q> => !!q && q.via !== "credit" && q.totalCents - q.feeCents > 0);
   const last = pays.sort((a, b) => b.at - a.at)[0];
   if (!last) return NextResponse.json({ error: "No payment is on this order to send a receipt for." }, { status: 409 });
-  // A double tap, or two screens, send it once.
-  const key = paymentKey(last);
-  // Only one that went counts: a receipt that could not go is sent at once.
-  if ((o.paymentReceipts ?? []).some((r) => r.for === key && r.to && Date.now() - r.at < 10_000)) {
-    return NextResponse.json({ error: "That receipt went out just now. Give it a few seconds before sending it again." }, { status: 409 });
-  }
-  const receipts = await sendReceiptsFor([id], key, { again: true });
-  if (!receipts.length) return NextResponse.json({ error: "That did not send. Reload and look at the order." }, { status: 409 });
+  // A double tap, or two screens: the claim lets one through, and not
+  // within ten seconds of one that went (payment-receipt.ts). A receipt
+  // that could not go does not count, so a late send goes at once.
+  const receipts = await sendReceiptsFor([id], paymentKey(last), { again: true });
+  if (!receipts.length) return NextResponse.json({ error: "That receipt went out just now. Give it a few seconds before sending it again." }, { status: 409 });
   return NextResponse.json({ ok: true, receipts });
 }

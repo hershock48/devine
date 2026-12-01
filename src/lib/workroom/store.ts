@@ -718,13 +718,16 @@ type Store = {
   setOrderPayment(id: string, p: OrderPayment): Promise<void>;
   /** A further payment on an order already paid once (a balance after an edit). */
   addOrderTopUp(id: string, p: OrderPayment): Promise<void>;
-  /** Appends a payment receipt's record (payment-receipt.ts). */
-  addPaymentReceipt(id: string, r: PaymentReceipt): Promise<void>;
   /** THE CLAIM: appends a pending record for this payment only when the
       order has no record for it yet, in one statement. True for the one
       caller that claimed it; two callers at once (Square's created and
       updated notices together) get one true between them, so one email. */
   claimPaymentReceipt(id: string, r: PaymentReceipt): Promise<boolean>;
+  /** SEND AGAIN'S CLAIM: the same, but a payment already receipted may be
+      sent again, unless one for it is going out now (pending, less than two
+      minutes old; an older one stopped partway and is replaced) or went out
+      after `since` (a double tap). True for the one caller that claimed it. */
+  claimPaymentResend(id: string, r: PaymentReceipt, since: number): Promise<boolean>;
   /** Replaces the pending record for this payment with how it went. */
   settlePaymentReceipt(id: string, r: PaymentReceipt): Promise<void>;
   /** A partial refund the shop gave back, recorded here. Guarded on the
@@ -1042,13 +1045,16 @@ const memoryStore: Store = {
     if (!o.payment) o.payment = p;
     else o.topUps = [...(o.topUps ?? []), p];
   },
-  async addPaymentReceipt(id, r) {
-    const o = bag().orders.get(id);
-    if (o) o.paymentReceipts = [...(o.paymentReceipts ?? []), r];
-  },
   async claimPaymentReceipt(id, r) {
     const o = bag().orders.get(id);
     if (!o || (o.paymentReceipts ?? []).some((x) => x.for === r.for)) return false;
+    o.paymentReceipts = [...(o.paymentReceipts ?? []), r];
+    return true;
+  },
+  async claimPaymentResend(id, r, since) {
+    const o = bag().orders.get(id);
+    const stale = r.at - 120_000;
+    if (!o || (o.paymentReceipts ?? []).some((x) => x.for === r.for && ((x.pending && x.at > stale) || (x.to && x.at > since)))) return false;
     o.paymentReceipts = [...(o.paymentReceipts ?? []), r];
     return true;
   },
@@ -1621,19 +1627,24 @@ const postgresStore: Store = {
       [id, JSON.stringify([p]), JSON.stringify(p)],
     );
   },
-  async addPaymentReceipt(id, r) {
-    const pool = await pgPool();
-    await pool.query(
-      `UPDATE workroom_orders SET data = data || jsonb_build_object('paymentReceipts', COALESCE(data->'paymentReceipts', '[]'::jsonb) || $2::jsonb) WHERE id = $1`,
-      [id, JSON.stringify([r])],
-    );
-  },
   async claimPaymentReceipt(id, r) {
     const pool = await pgPool();
     const w = await pool.query(
       `UPDATE workroom_orders SET data = data || jsonb_build_object('paymentReceipts', COALESCE(data->'paymentReceipts', '[]'::jsonb) || $2::jsonb)
        WHERE id = $1 AND NOT (COALESCE(data->'paymentReceipts', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('for', $3::text))) RETURNING id`,
       [id, JSON.stringify([r]), r.for],
+    );
+    return w.rows.length > 0;
+  },
+  async claimPaymentResend(id, r, since) {
+    const pool = await pgPool();
+    const w = await pool.query(
+      `UPDATE workroom_orders SET data = data || jsonb_build_object('paymentReceipts', COALESCE(data->'paymentReceipts', '[]'::jsonb) || $2::jsonb)
+       WHERE id = $1 AND NOT EXISTS (
+         SELECT 1 FROM jsonb_array_elements(COALESCE(data->'paymentReceipts', '[]'::jsonb)) e
+         WHERE e->>'for' = $3 AND ((e ? 'pending' AND (e->>'at')::bigint > $5) OR (COALESCE(e->>'to', '') <> '' AND (e->>'at')::bigint > $4))
+       ) RETURNING id`,
+      [id, JSON.stringify([r]), r.for, since, r.at - 120_000],
     );
     return w.rows.length > 0;
   },

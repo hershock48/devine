@@ -27,4 +27,4 @@ export function receiptWord(r: ReceiptLike, onOrder: boolean): string {
 
 /** Several outcomes (one payment, orders going to different addresses). */
 export const receiptsWord = (rs: ReceiptLike[] | undefined): string => (rs ?? []).map((r) => receiptWord(r, false)).join(" ");
-export const anyReceiptMissed = (rs: ReceiptLike[] | undefined): boolean => (rs ?? []).some((r) => !r.to);
+export const anyReceiptMissed = (rs: ReceiptLike[] | undefined): boolean => (rs ?? []).some((r) => !r.to && !r.pending);
