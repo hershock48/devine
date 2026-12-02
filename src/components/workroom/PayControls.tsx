@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { ReceiptLike } from "@/lib/workroom/receipt-words";
 import { InitialsInput, field, isInitials, textButton } from "@/components/workroom/ui";
 import { loadSquareSdk, type SquareCard } from "@/lib/square/web-sdk";
 import { payWord } from "@/lib/workroom/derive";
@@ -103,8 +104,12 @@ export default function PayControls({
   squareMoney = true,
   refundedCents = 0,
   movedCents = 0,
+  receiptsTo = [],
   onPaid,
 }: {
+  /** Where this order's payment receipts went (2026-12-01): undoing a
+      paid mark that was receipted says so, to tell the customer. */
+  receiptsTo?: string[];
   orderId: string;
   subtotal: number;
   /** The delivery fee the pay route will append for a delivery ticket
@@ -150,7 +155,9 @@ export default function PayControls({
       here too). A caller that clears itself on "paid" must read both:
       a part payment is not a finished sale, and a missed board write is
       a card that must NOT be taken again. */
-  onPaid: (method?: "card" | "cash" | "manual", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null }) => void;
+  /** receipts: what became of the receipt for this payment (2026-12-01),
+      for the screen to say. Empty when none was due (no email anywhere). */
+  onPaid: (method?: "card" | "cash" | "manual", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null; receipts?: ReceiptLike[] }) => void;
 }) {
   /** "one" or "all": which the buttons charge when a batch is offered. */
   const [scope, setScope] = useState<"one" | "all">("all");
@@ -329,7 +336,7 @@ export default function PayControls({
         if (!attemptRef.current) attemptRef.current = crypto.randomUUID();
       }
       let r: Response;
-      let d: { ok?: boolean; error?: string; boardMissed?: boolean; unsure?: boolean };
+      let d: { ok?: boolean; error?: string; boardMissed?: boolean; unsure?: boolean; receipts?: ReceiptLike[] };
       try {
         r = await fetch("/api/workroom/pay", {
           method: "POST",
@@ -393,7 +400,7 @@ export default function PayControls({
       }
       const sum = method === "check" ? checkCents ?? charge : method === "cash" && shortCash !== null ? shortCash : charge;
       // A check is a by-hand mark to the screens above this one.
-      onPaid(method === "check" ? "manual" : method, sum, { settled: sum >= amount, boardMissed: !!d.boardMissed, changeCents });
+      onPaid(method === "check" ? "manual" : method, sum, { settled: sum >= amount, boardMissed: !!d.boardMissed, changeCents, receipts: d.receipts });
     } catch (err) {
       setError(err instanceof Error ? err.message : "The payment did not go through.");
     } finally {
@@ -437,7 +444,8 @@ export default function PayControls({
         type="button"
         disabled={busy}
         onClick={async () => {
-          if (!window.confirm("Take back the paid mark? The order goes back to owed; nothing in Square changes.")) return;
+          const told = [...new Set(receiptsTo)];
+          if (!window.confirm(`Take back the paid mark? The order goes back to owed; nothing in Square changes.${told.length ? ` A receipt for it went to ${told.join(" and ")}; let them know it was recorded by mistake.` : ""}`)) return;
           setBusy(true);
           setError("");
           try {
@@ -785,7 +793,10 @@ export function ReversedNote({ reversed }: { reversed: ReversedLine[] }) {
  * leaves every figure and stays on the card as taken back, and a cash one
  * says to refund the matching cash sale in Square so Square's books agree.
  */
-export function TakeBack({ orderId, number, payments, onDone }: { orderId: string; number: string; payments: TakeBackPayment[]; onDone: () => void }) {
+/** receipts: the payment receipts already emailed for this order's
+    payments (2026-12-01). Taking back one that was receipted is said, so
+    the customer can be told. */
+export function TakeBack({ orderId, number, payments, onDone, receipts }: { orderId: string; number: string; payments: TakeBackPayment[]; onDone: () => void; receipts?: { for: string; to: string }[] }) {
   const [open, setOpen] = useState(false);
   // Picked by the payment itself, not its place in the list: the board
   // re-reads every 30 seconds and the list can change under the radio.
@@ -860,6 +871,14 @@ export function TakeBack({ orderId, number, payments, onDone }: { orderId: strin
         For a payment that never happened. The order owes {dollars(p.totalCents)} again, the payment leaves every figure, and the card keeps a note of it with your initials.
         {p.method === "cash" && p.squarePaymentId ? ` It was also recorded in Square as cash: after this, refund ${dollars(p.totalCents)} of that sale in the Square dashboard so Square's books match. No cash moves. Taking back cash needs the owner's PIN.` : ""}
       </span>
+      {(() => {
+        const sentTo = (receipts ?? []).filter((r) => r.to && r.for === (p.squarePaymentId || `at:${p.at}`)).map((r) => r.to);
+        return sentTo.length ? (
+          <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--rose-ink)" }}>
+            A receipt for this went to {[...new Set(sentTo)].join(" and ")}. After taking it back, let them know it was recorded by mistake.
+          </span>
+        ) : null;
+      })()}
       {error && (
         <span role="alert" style={{ fontWeight: 600, color: "var(--rose-ink)", fontSize: 14 }}>
           {error}

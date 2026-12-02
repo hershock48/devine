@@ -4,6 +4,7 @@ import { isWorkroomAuthed } from "@/lib/workroom/auth";
 import { resolveSquare } from "@/lib/square/oauth";
 import { chargeBoardOrder, isIdempotencyReuse, isPaymentUnsure } from "@/lib/square/payments";
 import { getStore, type OrderPayment, type WorkroomLine, type WorkroomOrder } from "@/lib/workroom/store";
+import { paymentKey, receiptsAfterPayment, type ReceiptOutcome } from "@/lib/workroom/payment-receipt";
 
 /**
  * Where a board order's money gets settled: the card keyed on the order
@@ -203,6 +204,7 @@ export async function POST(req: Request) {
       totalCents: cents,
       feeCents: 0,
     };
+    let wrote = false;
     try {
       if (feeAppended) await store.setOrderLines(order.id, ticketLines, ticketSubtotal);
       // recordOnce knows its own mark (this request's timestamp), so a
@@ -210,7 +212,7 @@ export async function POST(req: Request) {
       // here, so it gets three tries before anyone is asked to fix it.
       for (let tries = 0; ; tries++) {
         try {
-          await record(payment);
+          wrote = (await record(payment)) !== "gone" || wrote;
           break;
         } catch (e) {
           if (method !== "credit" || tries >= 2) throw e;
@@ -221,7 +223,11 @@ export async function POST(req: Request) {
       console.error(`[devine] credit left its order but did not land on ${order.number}:`, err);
       return NextResponse.json({ error: `The credit left its order but did not land on ${order.number}. Tap Move again now and it will finish. If this box has closed, write down both order numbers and ${(cents / 100).toFixed(2)}, and tell Glazed Web.` }, { status: 500 });
     }
-    return NextResponse.json({ ok: true, payment });
+    // THE RECEIPT (Katy, 2026-12-01), on any order with an email or on
+    // account (sendReceiptsFor decides). Not for credit moved from another
+    // order: no money came in.
+    const receipts: ReceiptOutcome[] = method !== "credit" && wrote ? await receiptsAfterPayment([order.id], paymentKey(payment)) : [];
+    return NextResponse.json({ ok: true, payment, receipts });
   }
 
   const cfg = await resolveSquare();
@@ -288,10 +294,11 @@ export async function POST(req: Request) {
   // pane shows it in red instead of a clean PAID, and the webhook for this
   // very payment marks the order within seconds anyway.
   let boardMissed = false;
+  let wrote = false;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       if (feeAppended) await store.setOrderLines(order.id, ticketLines, ticketSubtotal);
-      await record(payment);
+      wrote = (await record(payment)) !== "gone" || wrote;
       boardMissed = false;
       break;
     } catch (err) {
@@ -300,7 +307,10 @@ export async function POST(req: Request) {
       if (attempt < 3) await new Promise((r) => setTimeout(r, 400 * attempt));
     }
   }
-  return NextResponse.json({ ok: true, payment, receiptUrl: charged.receiptUrl, boardMissed });
+  // A board write that missed leaves the receipt to the webhook, which
+  // writes the payment then.
+  const receipts = !boardMissed && wrote ? await receiptsAfterPayment([order.id], paymentKey(payment)) : [];
+  return NextResponse.json({ ok: true, payment, receiptUrl: charged.receiptUrl, boardMissed, receipts });
 }
 
 /**
@@ -336,10 +346,10 @@ function partLines(name: string, cents: number, ticketLines: WorkroomLine[], tic
  * marker). The webhook may have written the same Square payment first;
  * that counts as written too.
  */
-async function recordOnce(id: string, pmt: OrderPayment): Promise<void> {
+async function recordOnce(id: string, pmt: OrderPayment): Promise<"wrote" | "known" | "replaced" | "gone"> {
   const store = getStore();
   const fresh = await store.getOrder(id);
-  if (!fresh) return;
+  if (!fresh) return "gone";
   // MONEY NEVER HIDES. The route refused a removed order before charging,
   // but a Remove can land in the seconds a card takes to clear. The money
   // is real, so the order comes back onto the books with it rather than
@@ -351,13 +361,21 @@ async function recordOnce(id: string, pmt: OrderPayment): Promise<void> {
   // "register" ring; the counter's own record (card, cash) is the truer
   // one and replaces it when it is the first payment. (A register top-up
   // written first stays: it changes no arithmetic, only the word.)
+  // What it did, for the receipt: anything but "gone" means the payment is
+  // on the order now, and the receipt's claim (payment-receipt.ts) sends it
+  // once whoever asks, so a write that landed though it threw, or one the
+  // webhook made first, is still receipted, and only once.
   if (same(fresh.payment)) {
-    if (fresh.payment!.method === "register" && pmt.method !== "register") await store.setOrderPayment(id, pmt);
-    return;
+    if (fresh.payment!.method === "register" && pmt.method !== "register") {
+      await store.setOrderPayment(id, pmt);
+      return "replaced";
+    }
+    return "known";
   }
-  if ((fresh.topUps ?? []).some(same)) return;
+  if ((fresh.topUps ?? []).some(same)) return "known";
   if (fresh.payment) await store.addOrderTopUp(id, pmt);
   else await store.setOrderPayment(id, pmt);
+  return "wrote";
 }
 
 /**
@@ -448,17 +466,21 @@ async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "che
   // One timestamp for the request: the by-hand mark's own marker, so a
   // retried write recognizes it (recordOnce).
   const at = Date.now();
+  // The orders the payment is now on, for the receipt.
+  const written = new Set<string>();
   const record = async (make: (x: (typeof parts)[number]) => OrderPayment) => {
     for (const x of funded) {
       if (x.appended) await store.setOrderLines(x.o.id, x.appended.lines, x.appended.subtotal);
-      await recordOnce(x.o.id, make(x));
+      if ((await recordOnce(x.o.id, make(x))) !== "gone") written.add(x.o.id);
     }
   };
 
   if (method === "manual" || method === "check") {
     const kind = method === "check" ? { via: "check" as const, ...(checkNumber ? { checkNumber } : {}) } : {};
     await record((x) => ({ at, method: "other", ...kind, squarePaymentId: "", totalCents: x.amountCents, feeCents: 0 }));
-    return NextResponse.json({ ok: true, payment: { at, method: "other", ...kind, squarePaymentId: "", totalCents, feeCents: 0 }, orders: funded.map((x) => ({ number: x.o.number, cents: x.amountCents })) });
+    // One receipt per address for the whole check, naming every order it reached.
+    const receipts = await receiptsAfterPayment([...written], paymentKey({ at, squarePaymentId: "" }));
+    return NextResponse.json({ ok: true, payment: { at, method: "other", ...kind, squarePaymentId: "", totalCents, feeCents: 0 }, orders: funded.map((x) => ({ number: x.o.number, cents: x.amountCents })), receipts });
   }
 
   const cfg = await resolveSquare();
@@ -500,7 +522,10 @@ async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "che
       if (attemptNo < 3) await new Promise((r) => setTimeout(r, 400 * attemptNo));
     }
   }
-  return NextResponse.json({ ok: true, payment: { at, method, squarePaymentId: charged.paymentId, totalCents: charged.totalCents, feeCents: charged.feeCents }, receiptUrl: charged.receiptUrl, boardMissed });
+  // The orders the charge did reach get their receipt even when a later
+  // one missed; the rest are marked by hand, and that mark sends theirs.
+  const receipts = written.size ? await receiptsAfterPayment([...written], charged.paymentId) : [];
+  return NextResponse.json({ ok: true, payment: { at, method, squarePaymentId: charged.paymentId, totalCents: charged.totalCents, feeCents: charged.feeCents }, receiptUrl: charged.receiptUrl, boardMissed, receipts });
 }
 
 /** A part or balance line for one order of a group, its tax line carrying
