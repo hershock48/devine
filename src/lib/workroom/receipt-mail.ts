@@ -59,11 +59,18 @@ function orderRows(o: WorkroomOrder, p: OrderPayment) {
   const backCents = (o.refunds ?? []).reduce((t, r) => t + (r.kept ? 0 : r.cents), 0);
   const raw = total - pays.reduce((t, q) => t + net(q), 0) + backCents;
   const over = bal >= 0 && raw < bal ? bal - raw : 0;
-  return { bal, items, extras, total, pays, over, thisOne: (q: OrderPayment) => isThis(q, p) };
+  // A website card payment carries the convenience fee on top of the
+  // order (an older board card payment, the shop's card fee). It is said
+  // after the Total and the payment shows what the card was charged, as
+  // the board's ticket and the checkout email do, so the rows still add
+  // up and match the customer's card statement (review, 2026-12-02).
+  const fees = pays.reduce((t, q) => t + q.feeCents, 0);
+  const feeName = o.source === "web" ? "Convenience fee" : "Card fee";
+  return { bal, items, extras, total, fees, feeName, pays, over, thisOne: (q: OrderPayment) => isThis(q, p) };
 }
 
 function orderHtml(o: WorkroomOrder, p: OrderPayment): string {
-  const { bal, items, extras, total, pays, over, thisOne } = orderRows(o, p);
+  const { bal, items, extras, total, fees, feeName, pays, over, thisOne } = orderRows(o, p);
   const td = `padding:6px 0;border-bottom:1px solid ${LINE};font:14px/1.45 ${SANS};color:${INK};vertical-align:top;`;
   const amt = `padding:6px 0 6px 14px;border-bottom:1px solid ${LINE};font:14px/1.45 ${SANS};color:${INK};white-space:nowrap;text-align:right;vertical-align:top;`;
   const row = (label: string, value: string, style = "") => `<tr><td style="${td}${style}">${label}</td><td align="right" style="${amt}${style}">${value}</td></tr>`;
@@ -82,10 +89,11 @@ function orderHtml(o: WorkroomOrder, p: OrderPayment): string {
     ...items.map((x) => row(esc(x.label), esc(c$(x.cents)))),
     ...extras.map((x) => row(esc(x.label), esc(c$(x.cents)), `color:${MUTED};`)),
     row("<strong>Total</strong>", `<strong>${esc(c$(total))}</strong>`),
+    ...(fees > 0 ? [row(esc(feeName), esc(c$(fees)), `color:${MUTED};`)] : []),
     ...pays.map((q) =>
       thisOne(q)
-        ? row(`<strong>Paid${esc(how(q))}, ${esc(dayShort(q.at))} (this payment)</strong>`, `<strong>−${esc(c$(net(q)))}</strong>`, `color:${GREEN};`)
-        : row(`Paid${esc(q.via === "credit" ? `, ${q.note || "credit from another order"}` : how(q))}, ${esc(dayShort(q.at))}`, `−${esc(c$(net(q)))}`, `color:${MUTED};`),
+        ? row(`<strong>Paid${esc(how(q))}, ${esc(dayShort(q.at))} (this payment)</strong>`, `<strong>−${esc(c$(q.totalCents))}</strong>`, `color:${GREEN};`)
+        : row(`Paid${esc(q.via === "credit" ? `, ${q.note || "credit from another order"}` : how(q))}, ${esc(dayShort(q.at))}`, `−${esc(c$(q.totalCents))}`, `color:${MUTED};`),
     ),
     ...(o.refunds ?? []).map((r) => row(esc(`${r.how === "transfer" ? r.note : `Refunded${r.kept && r.note ? ` (${r.note})` : ""}`}, ${dayShort(r.at)}`), esc(r.kept ? `(${c$(r.cents)})` : c$(r.cents)), `color:${MUTED};`)),
     ...(over > 0 ? [row(esc("Over the ticket at the shop (a tip or rounding)"), esc(`+${c$(over)}`), `color:${MUTED};`)] : []),
@@ -98,7 +106,7 @@ function orderHtml(o: WorkroomOrder, p: OrderPayment): string {
 }
 
 function orderText(o: WorkroomOrder, p: OrderPayment): string {
-  const { bal, items, extras, total, pays, over, thisOne } = orderRows(o, p);
+  const { bal, items, extras, total, fees, feeName, pays, over, thisOne } = orderRows(o, p);
   const po = oneLine(o.poNumber);
   return [
     `Order no. ${o.number}${po ? `  PO no. ${po}` : ""}  ${forDay(o)}${o.recipient && o.recipient !== o.name ? `  For ${o.recipient}` : ""}`,
@@ -106,7 +114,8 @@ function orderText(o: WorkroomOrder, p: OrderPayment): string {
     ...items.map((x) => `  ${x.label}  ${c$(x.cents)}`),
     ...extras.map((x) => `  ${x.label}  ${c$(x.cents)}`),
     `  Total  ${c$(total)}`,
-    ...pays.map((q) => `  Paid${q.via === "credit" ? `, ${q.note || "credit from another order"}` : how(q)}, ${dayShort(q.at)}${thisOne(q) ? " (this payment)" : ""}  -${c$(net(q))}`),
+    ...(fees > 0 ? [`  ${feeName}  ${c$(fees)}`] : []),
+    ...pays.map((q) => `  Paid${q.via === "credit" ? `, ${q.note || "credit from another order"}` : how(q)}, ${dayShort(q.at)}${thisOne(q) ? " (this payment)" : ""}  -${c$(q.totalCents)}`),
     ...(o.refunds ?? []).map((r) => `  ${r.how === "transfer" ? r.note : "Refunded"}, ${dayShort(r.at)}  ${r.kept ? `(${c$(r.cents)})` : c$(r.cents)}`),
     ...(over > 0 ? [`  Over the ticket at the shop (a tip or rounding)  +${c$(over)}`] : []),
     bal < 0 ? `  Credit on this order  ${c$(-bal)}` : `  Balance due  ${c$(bal)}`,
@@ -121,23 +130,27 @@ export async function sendPaymentReceipt(s: { to: string; items: { o: WorkroomOr
   }
   const first = s.items[0];
   const many = s.items.length > 1;
-  const sum = s.items.reduce((t, x) => t + net(x.p), 0);
+  // What the customer paid, any convenience fee included (orderRows).
+  const sum = s.items.reduce((t, x) => t + x.p.totalCents, 0);
   const stillDue = s.items.reduce((t, x) => t + Math.max(0, balanceCents(x.o)), 0);
   const po = oneLine(first.o.poNumber);
+  // Where to mail a check is for an account, which pays by invoice. A
+  // deposit on a counter order is paid at pickup or delivery, as before.
+  const byMail = stillDue > 0 && s.items.some((x) => !!x.o.account);
   const subject = many
-    ? `Payment received: ${c$(sum)} on ${s.items.length} ${site.shortName} orders`
-    : `Payment received for ${site.shortName} order ${first.o.number}${po ? `, PO ${po}` : ""}: ${stillDue > 0 ? `${c$(stillDue)} still due` : "paid in full"}`;
+    ? `Receipt: ${c$(sum)} on ${s.items.length} ${site.shortName} orders`
+    : `Receipt for ${site.shortName} order ${first.o.number}${po ? `, PO ${po}` : ""}: ${stillDue > 0 ? `${c$(stillDue)} still due` : "paid in full"}`;
   const lead = `Thank you. We received your payment of ${c$(sum)}${how(first.p)} on ${day(first.p.at)}, ${many ? `applied to the ${s.items.length} orders below` : `for order ${first.o.number}`}.`;
   const after = stillDue > 0 ? `${c$(stillDue)} is still due on ${many ? "these orders" : "this order"}.` : many ? "Each of them is paid in full." : "This order is paid in full.";
   const text = [
     site.name,
-    "Payment received",
+    "Receipt",
     "",
     lead,
     after,
     "",
     ...s.items.map((x) => orderText(x.o, x.p) + "\n"),
-    stillDue > 0 ? `Checks can be mailed to ${mailTo}.` : "",
+    byMail ? `Checks can be mailed to ${mailTo}.` : "",
     `Questions: ${site.phone}. Thank you for your business.`,
   ]
     .filter((l, i, all) => l !== "" || all[i - 1] !== "")
@@ -151,14 +164,14 @@ export async function sendPaymentReceipt(s: { to: string; items: { o: WorkroomOr
       text,
       html: shell({
         title: subject,
-        heading: "Payment received.",
+        heading: "Your receipt.",
         intro: `${esc(lead)} ${esc(after)}`,
         sections: s.items.map((x) => orderHtml(x.o, x.p)),
         outro:
-          stillDue > 0
+          byMail
             ? `To pay the rest by check, make it out to <strong>${esc(site.mailing.name)}</strong> and mail it to ${esc(`${site.mailing.street}, ${site.mailing.city}, ${site.mailing.state} ${site.mailing.zip}`)}. Questions: call the shop at ${phoneLink()}.`
             : `Questions: call the shop at ${phoneLink()}. Thank you for your business.`,
-        addressLine: mailTo,
+        ...(byMail ? { addressLine: mailTo } : {}),
       }),
       attachments: [logoAttachment()],
     });

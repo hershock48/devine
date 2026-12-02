@@ -155,8 +155,8 @@ export default function PayControls({
       here too). A caller that clears itself on "paid" must read both:
       a part payment is not a finished sale, and a missed board write is
       a card that must NOT be taken again. */
-  /** receipts: what became of the payment receipt on an account order
-      (2026-12-01), for the screen to say. Empty for any other order. */
+  /** receipts: what became of the receipt for this payment (2026-12-01),
+      for the screen to say. Empty when none was due (no email anywhere). */
   onPaid: (method?: "card" | "cash" | "manual", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null; receipts?: ReceiptLike[] }) => void;
 }) {
   /** "one" or "all": which the buttons charge when a batch is offered. */
@@ -445,7 +445,7 @@ export default function PayControls({
         disabled={busy}
         onClick={async () => {
           const told = [...new Set(receiptsTo)];
-          if (!window.confirm(`Take back the paid mark? The order goes back to owed; nothing in Square changes.${told.length ? ` A payment receipt for it went to ${told.join(" and ")}; let them know it was recorded by mistake.` : ""}`)) return;
+          if (!window.confirm(`Take back the paid mark? The order goes back to owed; nothing in Square changes.${told.length ? ` A receipt for it went to ${told.join(" and ")}; let them know it was recorded by mistake.` : ""}`)) return;
           setBusy(true);
           setError("");
           try {
@@ -875,7 +875,7 @@ export function TakeBack({ orderId, number, payments, onDone, receipts }: { orde
         const sentTo = (receipts ?? []).filter((r) => r.to && r.for === (p.squarePaymentId || `at:${p.at}`)).map((r) => r.to);
         return sentTo.length ? (
           <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--rose-ink)" }}>
-            A payment receipt for this went to {[...new Set(sentTo)].join(" and ")}. After taking it back, let them know it was recorded by mistake.
+            A receipt for this went to {[...new Set(sentTo)].join(" and ")}. After taking it back, let them know it was recorded by mistake.
           </span>
         ) : null;
       })()}

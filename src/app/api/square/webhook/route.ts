@@ -135,6 +135,14 @@ async function matchWorkroomOrder(referenceId: string, note: string): Promise<st
     // Never an order removed as written up twice: its number may still be
     // on a printed ticket, and money rung against it would vanish with it.
     if (o && !o.voided) return o.id;
+    // A payment carrying one of OUR order ids is that order's and no
+    // other's. When the order is not there (a website checkout whose row
+    // is not written yet, or whose write failed), the sale stays unlinked
+    // rather than matched by the number in its note: website numbers are
+    // four random digits, so the note could name another customer's
+    // order, and the payment and its receipt would go to them (review,
+    // 2026-12-02). A reference that is not ours falls through as before.
+    if (referenceId.startsWith("wr_")) return "";
   }
   // Both number shapes: website DV-MMDD-#### and phone DV-MMDD-P###.
   const dv = note.match(/DV-\d{4}-(?:P\d{3,4}|\d{4})/i)?.[0]?.toUpperCase();
@@ -224,8 +232,11 @@ export async function POST(req: Request) {
           // nothing to do
         } else if (order && !order.payment && order.status !== "hold") {
           await getStore().setOrderPayment(workroomOrderId, record);
-          // An account order paid at the register gets its receipt too.
-          if (order.account) await receiptsAfterPayment([workroomOrderId], payment.id);
+          // A board order paid at the register gets its receipt too (any
+          // order with an email, or on account; sendReceiptsFor decides).
+          // A website order never reaches here: it is written with its
+          // payment already on it, so this payment is "known" below.
+          await receiptsAfterPayment([workroomOrderId], payment.id);
         } else if (order && order.payment && order.status !== "hold") {
           const known = order.payment.squarePaymentId === payment.id || (order.topUps ?? []).some((t) => t.squarePaymentId === payment.id);
           // A bare "Paid another way" mark only: a check keeps its number,
@@ -245,7 +256,7 @@ export async function POST(req: Request) {
             // register) is added as a top-up, never dropped, so the
             // balance the card shows is what was really collected.
             await getStore().addOrderTopUp(workroomOrderId, record);
-            if (order.account) await receiptsAfterPayment([workroomOrderId], payment.id);
+            await receiptsAfterPayment([workroomOrderId], payment.id);
           }
         }
       } catch (err) {

@@ -223,8 +223,9 @@ export async function POST(req: Request) {
       console.error(`[devine] credit left its order but did not land on ${order.number}:`, err);
       return NextResponse.json({ error: `The credit left its order but did not land on ${order.number}. Tap Move again now and it will finish. If this box has closed, write down both order numbers and ${(cents / 100).toFixed(2)}, and tell Glazed Web.` }, { status: 500 });
     }
-    // THE PAYMENT RECEIPT (Katy, 2026-12-01), on an account order. Not for
-    // credit moved from another order: no money came in.
+    // THE RECEIPT (Katy, 2026-12-01), on any order with an email or on
+    // account (sendReceiptsFor decides). Not for credit moved from another
+    // order: no money came in.
     const receipts: ReceiptOutcome[] = method !== "credit" && wrote ? await receiptsAfterPayment([order.id], paymentKey(payment)) : [];
     return NextResponse.json({ ok: true, payment, receipts });
   }

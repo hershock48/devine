@@ -259,8 +259,8 @@ export type WorkroomOrder = {
   deliveredNote?: { at: number; to: string; via?: "order" | "account"; tried?: string; why?: DeliveredWhy };
   /** THE PAYMENT RECEIPTS, as they went (Katy, 2026-12-01: "when we get a
       payment on account, when it's paid it sends them an email with the
-      invoice marked paid"). One per payment receipted, plus one per send
-      again. `for` names the payment (lib/workroom/payment-receipt.ts
+      invoice marked paid"; then the same day, for any order with an
+      email). One per payment receipted, plus one per send again. `for` names the payment (lib/workroom/payment-receipt.ts
       paymentKey); an empty `to` means none went, `why` says why. */
   paymentReceipts?: PaymentReceipt[];
   /** WHERE THE BILL GOES (Katy, 2026-11-09: "need to add billing address

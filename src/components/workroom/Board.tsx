@@ -68,7 +68,7 @@ type Order = {
   poNumber?: string;
   /** What became of the delivered note (2026-11-19); empty `to`: none went. */
   deliveredNote?: DeliveredNote;
-  /** The payment receipts emailed on an account order (2026-12-01). */
+  /** The receipts emailed for this order's payments (2026-12-01). */
   paymentReceipts?: (ReceiptLike & { for: string })[];
   billTo?: BillTo;
   batchId?: string;
@@ -239,8 +239,8 @@ function DeliveredLine({ o }: { o: Order }) {
     </p>
   );
 }
-/** The payment receipts emailed on an account order, newest last, each
-    as it went; one that did not go in the warning color (2026-12-01). */
+/** The receipts emailed for this order, newest last, each as it went;
+    one that did not go in the warning color (2026-12-01). */
 function ReceiptLines({ o }: { o: Order }) {
   const rs = o.paymentReceipts ?? [];
   if (!rs.length) return null;
@@ -252,6 +252,44 @@ function ReceiptLines({ o }: { o: Order }) {
         </p>
       ))}
     </>
+  );
+}
+/** EMAIL A RECEIPT, on every paid order (Katy, 2026-12-01: "Can there be
+    something on each order that allows us to send them an email of their
+    receipt?"). The newest payment's, to the order's email, or an account
+    order's email on file. Shown where there is somewhere to send it. */
+function EmailReceipt({ o }: { o: Order }) {
+  const { refresh } = useContext(BoardCtx);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const paid = [o.payment, ...(o.topUps ?? [])].some((p) => p && p.via !== "credit" && p.totalCents - p.feeCents > 0);
+  if (o.status === "canceled" || !paid || !(o.account || (o.email ?? "").includes("@"))) return null;
+  const again = (o.paymentReceipts ?? []).some((r) => r.to);
+  async function go() {
+    setBusy(true);
+    setError("");
+    try {
+      const r = await fetch("/api/workroom/receipt", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: o.id }) });
+      const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!r.ok || !d?.ok) setError(d?.error || "That did not send.");
+      refresh();
+    } catch {
+      setError("The connection dropped. Reload and look at the order before sending again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <p style={{ margin: "4px 0 0", fontSize: 14, display: "flex", gap: 12, flexWrap: "wrap", alignItems: "baseline" }}>
+      <button type="button" disabled={busy} onClick={go} style={{ ...textButton, fontSize: 13.5 }}>
+        {busy ? "Sending…" : again ? "Email the receipt again" : "Email a receipt"}
+      </button>
+      {error && (
+        <span role="alert" style={{ color: "var(--rose-ink)", fontWeight: 600 }}>
+          {error}
+        </span>
+      )}
+    </p>
   );
 }
 /** A payment recorded by mistake, taken back from a finished row. */
@@ -370,7 +408,7 @@ export default function Board({ initialAuthed }: { initialAuthed: boolean }) {
       bucket (an out-the-door order paid at pickup goes to Finished), so
       the figure is said where it survives. */
   const paid = (changeCents?: number | null, receipts?: ReceiptLike[]) => {
-    // On an account order, what became of its payment receipt (2026-12-01).
+    // What became of the payment's receipt, when one was due (2026-12-01).
     const said = [changeCents ? `Change ${money(changeCents / 100)} back to the customer.` : "", receiptsWord(receipts)].filter(Boolean).join(" ");
     if (said) setNotice(said, anyReceiptMissed(receipts));
     return pull();
@@ -899,6 +937,7 @@ function ClosedList({
               </p>
               <DeliveredLine o={o} />
               <ReceiptLines o={o} />
+              <EmailReceipt o={o} />
               {o.status === "canceled" && onUncancel && <Uncancel o={o} onUncancel={onUncancel} />}
               {onRemove && removable(o) && (
                 <p style={{ margin: "8px 0 0" }}>
@@ -1889,6 +1928,7 @@ function OrderCard({
       <ReversedNote reversed={o.reversedPayments ?? []} />
       <DeliveredLine o={o} />
       <ReceiptLines o={o} />
+      <EmailReceipt o={o} />
       {(!paidByHandOnly(o) || creditOn(o)) && <ClosedTakeBack o={o} />}
 
       {/* Keyed by status so a half-finished cancel confirm or initials

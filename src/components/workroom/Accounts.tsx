@@ -57,7 +57,7 @@ type Order = {
   thirdParty?: boolean;
   takenBy?: string;
   poNumber?: string;
-  /** The payment receipts emailed (2026-12-01). */
+  /** The receipts emailed (2026-12-01). */
   paymentReceipts?: (ReceiptLike & { for: string })[];
 };
 
@@ -475,7 +475,7 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
     setReceiptBusy((b) => ({ ...b, [o.id]: true }));
     setReceiptError((e) => ({ ...e, [o.id]: "" }));
     try {
-      const r = await fetch("/api/workroom/accounts/receipt", {
+      const r = await fetch("/api/workroom/receipt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: o.id }),
@@ -635,7 +635,7 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
                   {o.status !== "canceled" && [o.payment, ...(o.topUps ?? [])].some((p) => p && p.via !== "credit" && p.totalCents - p.feeCents > 0) && (
                     <p style={{ margin: "4px 0 0", display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", fontSize: 14 }}>
                       <button type="button" disabled={!!receiptBusy[o.id]} onClick={() => emailReceipt(o)} style={{ ...textButton, fontSize: 14 }}>
-                        {receiptBusy[o.id] ? "Sending…" : (o.paymentReceipts ?? []).some((r) => r.to) ? "Email the payment receipt again" : "Email a payment receipt"}
+                        {receiptBusy[o.id] ? "Sending…" : (o.paymentReceipts ?? []).some((r) => r.to) ? "Email the receipt again" : "Email a receipt"}
                       </button>
                       {receiptError[o.id] && <span role="alert" style={{ color: "var(--rose-ink)", fontWeight: 600 }}>{receiptError[o.id]}</span>}
                     </p>
