@@ -60,12 +60,13 @@ function orderRows(o: WorkroomOrder, p: OrderPayment) {
   const raw = total - pays.reduce((t, q) => t + net(q), 0) + backCents;
   const over = bal >= 0 && raw < bal ? bal - raw : 0;
   // A website card payment carries the convenience fee on top of the
-  // order (an older board card payment, the shop's card fee). It is said
+  // order; a card keyed at the board with the fee ticked carries the
+  // shop's card service fee (lib/card-fee.ts). It is said
   // after the Total and the payment shows what the card was charged, as
   // the board's ticket and the checkout email do, so the rows still add
   // up and match the customer's card statement (review, 2026-12-02).
   const fees = pays.reduce((t, q) => t + q.feeCents, 0);
-  const feeName = o.source === "web" ? "Convenience fee" : "Card fee";
+  const feeName = o.source === "web" ? "Convenience fee" : "Card service fee";
   return { bal, items, extras, total, fees, feeName, pays, over, thisOne: (q: OrderPayment) => isThis(q, p) };
 }
 

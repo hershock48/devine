@@ -5,6 +5,7 @@ import { square, type SquareConfig } from "@/lib/square/client";
 import { resolveSquare } from "@/lib/square/oauth";
 import { getStore, type SquareSale, type SquareSaleLine } from "@/lib/workroom/store";
 import { receiptsAfterPayment } from "@/lib/workroom/payment-receipt";
+import { isCardFeeLine } from "@/lib/card-fee";
 
 /**
  * Sales in: Square calls this URL when a payment changes, and completed
@@ -210,6 +211,16 @@ export async function POST(req: Request) {
         // there), so it is "card" or "cash"; one matched only by a DV
         // number typed into a register ring stays "register".
         const viaReference = !!detail.referenceId;
+        // THE SHOP'S CARD SERVICE FEE (lib/card-fee.ts) is a line of the
+        // Square order the board's own charge made, never a line of the
+        // ticket. When this notice writes the payment (it landed before
+        // the board's own write, or that write failed), the fee is read
+        // off that line, so the order does not look overpaid by the fee.
+        // Only on our own charges: a register ring has no such line.
+        const paidCents = payment.total_money?.amount ?? 0;
+        const feeCents = viaReference
+          ? Math.min(paidCents, detail.lines.filter((l) => isCardFeeLine(l.name)).reduce((s, l) => s + (l.totalCents || l.eachCents * l.qty), 0))
+          : 0;
         const record = {
           at: Date.now(),
           method: (payment.source_type === "CASH" ? "cash" : viaReference ? "card" : "register") as "cash" | "card" | "register",
@@ -217,8 +228,8 @@ export async function POST(req: Request) {
           // Cash rung on the register, matched only by the DV number in its
           // note: real money, never taken back as recorded by mistake.
           ...(payment.source_type === "CASH" && !viaReference ? { rung: true } : {}),
-          totalCents: payment.total_money?.amount ?? 0,
-          feeCents: 0,
+          totalCents: paidCents,
+          feeCents,
           // The ticket as rung, so a later trim (a fee off) is owed back
           // while a tip or a rounded-up ring is not (derive.ts balanceCents).
           ...(order ? { ticketCents: Math.round(order.subtotal * 100) } : {}),
@@ -244,11 +255,13 @@ export async function POST(req: Request) {
           const byHand = order.payment.method === "other" && !order.payment.squarePaymentId && !order.payment.via;
           if (known) {
             // already on the order
-          } else if (byHand && order.payment.totalCents === record.totalCents && !(order.topUps ?? []).length) {
+          } else if (byHand && order.payment.totalCents === record.totalCents - record.feeCents && !(order.topUps ?? []).length) {
             // The counter marked it "Paid another way" for exactly this
             // amount after a charge the board missed (the quick sale and
             // the card both say to): this IS that charge, so the mark
-            // becomes the real record instead of a second payment.
+            // becomes the real record instead of a second payment. The
+            // mark is the ticket's money; a card service fee that rode the
+            // charge is on top of it, so the two are compared without it.
             await getStore().setOrderPayment(workroomOrderId, record);
           } else {
             // Paid once already: a payment the board does not know (a

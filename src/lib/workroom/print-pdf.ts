@@ -323,9 +323,10 @@ const paidWord = (o: WorkroomOrder, atPickup: boolean): string => {
     const back = givenBackCents(o) > 0 ? ` - ${money(givenBackCents(o) / 100)} refunded` : "";
     if (paidInParts(o)) return `PAID - in parts - ${money(collectedCents(o) / 100)}${back}`;
     return `PAID - ${o.payment.method === "other" && !o.payment.via ? "by hand" : clean(payWord(o.payment))} - ${money(o.payment.totalCents / 100)}${
-      // A website card payment carries the 99 cent ordering fee, which
-      // is not a line of the order; said here so PAID and TOTAL agree.
-      o.payment.feeCents > 0 ? ` (incl. ${money(o.payment.feeCents / 100)} online fee)` : ""
+      // A website card payment carries the 99 cent ordering fee, and a
+      // card keyed at the board may carry the shop's card service fee;
+      // neither is a line of the order. Said here so PAID and TOTAL agree.
+      o.payment.feeCents > 0 ? ` (incl. ${money(o.payment.feeCents / 100)} ${o.source === "web" ? "online" : "card service"} fee)` : ""
     }${back}`;
   }
   return o.status === "canceled" ? "CANCELED" : o.account ? "ON ACCOUNT - billed, not paid" : atPickup ? "NOT PAID - collect at pickup" : "NOT PAID";

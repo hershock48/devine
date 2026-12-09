@@ -6,7 +6,7 @@ import { useProducts } from "@/components/CatalogContext";
 import { occasions } from "@/lib/occasions";
 import { deliveryFeeFor, deliveryMinimumFor, site } from "@/lib/site";
 import { INITIALS_ERROR, InitialsInput, field, isInitials, labelText, money, phoneKey, radio, textButton, todayISO, MemoryWarning, PinGate, RemoveDuplicate } from "@/components/workroom/ui";
-import { balanceCents, clock12, collectedCents, grossPaidCents, HISTORY_DAYS, isDeliveryLine, isTaxLine, normalizeVariety, owedNowCents, paidByHandOnly, paidInParts, payWord, printPaperFor, refundableCents, refundedCents, squareMoney, taxFor, waitingToPrint, zipFeeCentsToAppend, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
+import { balanceCents, clock12, collectedCents, feesPaidCents, grossPaidCents, HISTORY_DAYS, isDeliveryLine, isTaxLine, normalizeVariety, owedNowCents, paidByHandOnly, paidInParts, payWord, printPaperFor, refundableCents, refundedCents, squareMoney, taxFor, waitingToPrint, zipFeeCentsToAppend, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
 import PayControls, { ApplyCredit, CashTendered, ReversedNote, TakeBack, changeFor } from "@/components/workroom/PayControls";
 import RefundControl from "@/components/workroom/Refund";
 import { anyReceiptMissed, receiptWord, receiptsWord, type ReceiptLike } from "@/lib/workroom/receipt-words";
@@ -950,7 +950,7 @@ function ClosedList({
                   {/* When, on the shop's clock, so "did I mark that yesterday?"
                       (Katy, 2026-10-15) is answered by the row itself. */}
                   {o.payment.at > 0 ? ` · ${new Date(o.payment.at).toLocaleString("en-US", { timeZone: site.timeZone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : ""}
-                  {o.payment.feeCents > 0 ? ` (includes the ${money(o.payment.feeCents / 100)} ${o.source === "web" ? "convenience" : "card"} fee)` : ""}
+                  {o.payment.feeCents > 0 ? ` (includes the ${money(o.payment.feeCents / 100)} ${o.source === "web" ? "convenience" : "card service"} fee)` : ""}
                   {o.payment.refundedAt ? " · refunded" : ""}
                 </p>
               )}
@@ -1690,19 +1690,21 @@ function OrderCard({
         {/* Once paid by card, the fee and the true total join the ticket
             itself, receipt style, so the record reads whole without hunting
             through the badge. */}
-        {o.payment && o.payment.feeCents > 0 && (
+        {o.payment && feesPaidCents(o) > 0 && (
           <>
             <li style={{ display: "flex", justifyContent: "space-between" }}>
-              {/* The web checkout's line is the combined Convenience fee;
-                  a card keyed at the board pays the shop's Card fee. */}
-              <span>{o.source === "web" ? "Convenience fee" : "Card fee"}</span>
-              <span>{money(o.payment.feeCents / 100)}</span>
+              {/* The web checkout's line is the Convenience fee; a card
+                  keyed at the board with the fee ticked pays the shop's
+                  card service fee (lib/card-fee.ts). Every payment's fee
+                  is in it, a later card payment's included. */}
+              <span>{o.source === "web" ? "Convenience fee" : "Card service fee"}</span>
+              <span>{money(feesPaidCents(o) / 100)}</span>
             </li>
             <li style={{ display: "flex", justifyContent: "space-between", fontWeight: 700 }}>
-              {/* Everything paid once there are top-ups, so this row is
-                  the sum of the payment rows below it. */}
+              {/* Everything paid, fees included, so this row is the sum
+                  of the payment rows below it. */}
               <span>Total paid</span>
-              <span>{money((paidInParts(o) ? grossPaidCents(o) : o.payment.totalCents) / 100)}</span>
+              <span>{money(grossPaidCents(o) / 100)}</span>
             </li>
           </>
         )}
@@ -1723,8 +1725,10 @@ function OrderCard({
           <li style={{ display: "flex", justifyContent: "space-between" }}>
             {/* The first payment gets its own row once there are more,
                 so the list adds up on its own ($40 cash + $28.90 card). */}
+            {/* What that payment was, any fee on it included, like
+                the rows after it: the rows add up to Total paid. */}
             <span>Paid, {payWord(o.payment)}</span>
-            <span>{money((o.payment.totalCents - o.payment.feeCents) / 100)}</span>
+            <span>{money(o.payment.totalCents / 100)}</span>
           </li>
         )}
         {o.payment && paidInParts(o) && o.topUps!.map((p, i) => (
@@ -2923,7 +2927,9 @@ type PlacedSale = {
   why: string;
   /** A payment that went through but did not finish the sale: a part
       payment (the rest is still due), or a charge the board missed. */
-  paid?: { method: "card" | "cash" | "manual"; cents: number; boardMissed: boolean };
+  /** cents is the sale's own money; feeCents is the card service fee
+      that rode the charge on top of it (lib/card-fee.ts), 0 without. */
+  paid?: { method: "card" | "cash" | "manual"; cents: number; boardMissed: boolean; feeCents?: number };
 };
 
 function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: () => void }) {
@@ -2965,11 +2971,12 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
       board missed it. Only the first is "Done"; the other two keep the
       sale in the panel, with its pay buttons and the warning, so the
       rest is taken or the mark is made before the next customer. */
-  const finish = (method?: "card" | "cash" | "manual", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null }) => {
+  const finish = (method?: "card" | "cash" | "manual", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null; feeCents?: number }) => {
     onChanged();
     const paidCents = cents ?? Math.round(m.total * 100);
+    const feeCents = outcome?.feeCents ?? 0;
     if (method && outcome && (!outcome.settled || outcome.boardMissed)) {
-      setPlaced((cur) => cur && { ...cur, start: "idle", why: "", paid: { method, cents: paidCents, boardMissed: outcome.boardMissed } });
+      setPlaced((cur) => cur && { ...cur, start: "idle", why: "", paid: { method, cents: paidCents, boardMissed: outcome.boardMissed, feeCents } });
       return;
     }
     const word = method === "manual" ? "paid another way" : method ?? "paid";
@@ -2977,7 +2984,7 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
     // cash (this panel's own button, or PayControls once the sale is on
     // the board), so one figure is computed for one payment.
     const back = outcome?.changeCents ?? null;
-    setDone(`Done: ${money(paidCents / 100)} ${word}.${back !== null && back > 0 ? ` Change ${money(back / 100)}.` : ""}`);
+    setDone(`Done: ${money((paidCents + feeCents) / 100)} ${word}${feeCents > 0 ? `, the ${money(feeCents / 100)} card service fee included` : ""}.${back !== null && back > 0 ? ` Change ${money(back / 100)}.` : ""}`);
     clear();
   };
 
@@ -3097,7 +3104,7 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
         <div style={{ display: "grid", gap: 8 }}>
           <p role="status" style={{ margin: 0, fontSize: 15, fontWeight: 600, color: placed.why || placed.paid ? "var(--rose-ink)" : "var(--ink)" }}>
             {placed.paid?.boardMissed
-              ? `The card WAS CHARGED ${money(placed.paid.cents / 100)} for ${placed.number}, but the board did not save it. Do NOT charge again. Square's own notice usually marks it within a minute; if ${placed.number} still shows as not paid under Walk-in after that, tap the button below.`
+              ? `The card WAS CHARGED ${money((placed.paid.cents + (placed.paid.feeCents ?? 0)) / 100)}${placed.paid.feeCents ? ` (${money(placed.paid.cents / 100)} and the ${money(placed.paid.feeCents / 100)} card service fee)` : ""} for ${placed.number}, but the board did not save it. Do NOT charge again. Square's own notice usually marks it within a minute; if ${placed.number} still shows as not paid under Walk-in after that, tap the button below.`
               : placed.paid
                 ? `${money(placed.paid.cents / 100)} taken by ${placed.paid.method === "manual" ? "another way" : placed.paid.method}; ${money((Math.round(placed.subtotal * 100) - placed.paid.cents) / 100)} still due on ${placed.number} under Walk-in. Take the rest here.`
                 : placed.why

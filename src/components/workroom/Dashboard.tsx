@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MemoryWarning, PinGate, field, money, phoneKey, textButton, todayISO } from "@/components/workroom/ui";
+import { isCardFeeLine } from "@/lib/card-fee";
 import { balanceCents, consumption, HISTORY_DAYS, isDeliveryLine, isoDate, isTaxLine, lotCosting, mondayOf, netOfTax, owedNowCents, saleInstantMs, type SoldCost } from "@/lib/workroom/derive";
 
 /**
@@ -886,7 +887,7 @@ export default function Dashboard({ initialAuthed, initialOwner }: { initialAuth
       margins.sort((a, b) => b.cents - a.cents);
 
       const bestSellers = [...sold.entries()]
-        .filter(([name]) => name && name !== "(unnamed)" && name !== "Order fee" && name !== "Service fee" && name !== "Convenience fee" && !name.startsWith("Card fee (") && !name.startsWith("Delivery ("))
+        .filter(([name]) => name && name !== "(unnamed)" && name !== "Order fee" && name !== "Service fee" && name !== "Convenience fee" && !isCardFeeLine(name) && !name.startsWith("Delivery ("))
         .sort((a, b) => b[1].cents - a[1].cents)
         .slice(0, 5);
 

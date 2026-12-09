@@ -5,6 +5,7 @@ import type { ReceiptLike } from "@/lib/workroom/receipt-words";
 import { InitialsInput, field, isInitials, textButton } from "@/components/workroom/ui";
 import { loadSquareSdk, type SquareCard } from "@/lib/square/web-sdk";
 import { payWord } from "@/lib/workroom/derive";
+import { cardFeeCentsOn, cardFeeLineName, cardFeeOffered, cardFeePctLabel } from "@/lib/card-fee";
 
 /**
  * The money corner of an order card: a PAID badge once settled, otherwise
@@ -13,10 +14,12 @@ import { payWord } from "@/lib/workroom/derive";
  * or on our server; we see a one-use token. The charge lands in the shop's
  * own Square account, itemized, linked to this order by id, and the
  * webhook + inventory treat it as the board order's money rather than a
- * second sale. NO FEE since the 2026-10-06 meeting: the shop's 3% card fee
- * is retired (she bakes processing into her prices; site.ts), and the 99
- * cent platform fee rides website orders only and never appears at this
- * board. Card and cash both charge exactly the lines.
+ * second sale. NO FEE unless someone ticks it: the shop's 3% fee on every
+ * card was retired at the 2026-10-06 meeting (she bakes processing into her
+ * prices; site.ts), and the 99 cent platform fee rides website orders only
+ * and never appears at this board. Since 2026-12-09 the card pane carries a
+ * tick, "Add the card service fee" (lib/card-fee.ts), for the one charge in
+ * front of it; unticked, card and cash both charge exactly the lines.
  *
  * The SDK loads lazily, only when someone opens card entry: the board is a
  * counter tool that polls all day, and Square's script has no business on
@@ -157,7 +160,9 @@ export default function PayControls({
       a card that must NOT be taken again. */
   /** receipts: what became of the receipt for this payment (2026-12-01),
       for the screen to say. Empty when none was due (no email anywhere). */
-  onPaid: (method?: "card" | "cash" | "manual", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null; receipts?: ReceiptLike[] }) => void;
+  /** cents is the order's own money, never the fee: outcome.feeCents is
+      the card service fee that rode the charge on top of it (0 without). */
+  onPaid: (method?: "card" | "cash" | "manual", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null; receipts?: ReceiptLike[]; feeCents?: number }) => void;
 }) {
   /** "one" or "all": which the buttons charge when a batch is offered. */
   const [scope, setScope] = useState<"one" | "all">("all");
@@ -236,6 +241,13 @@ export default function PayControls({
           ? `That is more than what is due (${dollars(amount)}).`
           : "";
   const charge = part && !partError ? partCents! : amount;
+  /* THE CARD SERVICE FEE (Katy, 2026-12-09), ticked for this one charge.
+     Off every time the pane opens, so nobody pays it by habit. On the
+     amount this card is charged now, a part payment included. The pay
+     route works out its own copy and refuses the charge if this one is
+     not the same, so what is shown here is what the card pays. */
+  const [withFee, setWithFee] = useState(false);
+  const feeCents = mode === "card" && withFee && cardFeeOffered() ? cardFeeCentsOn(charge) : 0;
   const openPart = () => {
     setPart(true);
     setPartText((amount / 100).toFixed(2));
@@ -257,6 +269,7 @@ export default function PayControls({
     setMode("idle");
     setPart(false);
     setTendered("");
+    setWithFee(false);
   };
 
   // Mount Square's card field when card mode opens; tear it down when it
@@ -332,6 +345,15 @@ export default function PayControls({
         if (t.status !== "OK" || !t.token) {
           throw new Error(t.errors?.[0]?.message || "The card did not tokenize. Check the number.");
         }
+        // A fee for paying by card may go on a credit card only (the card
+        // brands' rule, lib/card-fee.ts). When Square's field says what
+        // kind of card this is, a debit or prepaid one is stopped here,
+        // before anything is sent. When it does not say, the tick stands
+        // and the line under it has already told the person keying it.
+        const kind = t.details?.card;
+        if (feeCents > 0 && (kind?.cardType?.toUpperCase() === "DEBIT" || kind?.prepaidType?.toUpperCase() === "PREPAID")) {
+          throw new Error("That is a debit or prepaid card, and the card service fee cannot go on one. Nothing was charged. Untick the fee, then charge again.");
+        }
         sourceId = t.token;
         if (!attemptRef.current) attemptRef.current = crypto.randomUUID();
       }
@@ -350,6 +372,9 @@ export default function PayControls({
             // what is due, the route's own default.
             amountCents: method === "check" ? checkCents ?? undefined : method === "cash" && shortCash !== null ? shortCash : part ? charge : undefined,
             checkNumber: method === "check" ? checkNo.trim() : undefined,
+            // The tick, and the fee this pane showed for it (the route
+            // charges nothing when its own figure is not this one).
+            ...(method === "card" && feeCents > 0 ? { cardFee: true, shownFeeCents: feeCents } : {}),
           }),
         });
         d = (await r.json().catch(() => ({}))) as typeof d;
@@ -384,6 +409,9 @@ export default function PayControls({
         // got nothing.
         // What was actually sent: less than the charge when less cash was given.
         const sent = method === "cash" && shortCash !== null ? shortCash : charge;
+        // What the card paid, said whole when a fee rode it; the marks
+        // named after it are the orders' own money, without the fee.
+        const paidWords = feeCents > 0 ? `${dollars(sent + feeCents)} (${dollars(sent)} and the ${dollars(feeCents)} card service fee)` : dollars(sent);
         let left = sent;
         const shares = (batch?.owed ?? []).map((x) => {
           const share = Math.min(left, x.cents);
@@ -392,15 +420,15 @@ export default function PayControls({
         }).filter((x) => x.share > 0);
         setError(
           forAll
-            ? `CHARGED ${dollars(sent)} on ${shares.length} of ${batch!.count} orders, but the board did not save it. Do NOT charge again. Mark "Paid another way": ${shares.map((x) => `${dollars(x.share)} on ${x.number}`).join(", ")}.`
+            ? `CHARGED ${paidWords} on ${shares.length} of ${batch!.count} orders, but the board did not save it. Do NOT charge again. Mark "Paid another way": ${shares.map((x) => `${dollars(x.share)} on ${x.number}`).join(", ")}.`
             : topUp
-              ? `CHARGED ${dollars(sent)}, but the board did not save it. Do NOT charge again. Square's notice will add it within a minute; if it does not, mark it by hand.`
+              ? `CHARGED ${paidWords}, but the board did not save it. Do NOT charge again. Square's notice will add it within a minute; if it does not, mark ${feeCents > 0 ? `${dollars(sent)} ` : "it "}by hand.`
               : "CHARGED, but the board did not save it. Do NOT charge again. Reload in a minute; the payment will appear.",
         );
       }
       const sum = method === "check" ? checkCents ?? charge : method === "cash" && shortCash !== null ? shortCash : charge;
       // A check is a by-hand mark to the screens above this one.
-      onPaid(method === "check" ? "manual" : method, sum, { settled: sum >= amount, boardMissed: !!d.boardMissed, changeCents, receipts: d.receipts });
+      onPaid(method === "check" ? "manual" : method, sum, { settled: sum >= amount, boardMissed: !!d.boardMissed, changeCents, receipts: d.receipts, feeCents: method === "card" ? feeCents : 0 });
     } catch (err) {
       setError(err instanceof Error ? err.message : "The payment did not go through.");
     } finally {
@@ -605,8 +633,8 @@ export default function PayControls({
 
       {mode === "card" && (
         <div className="panel" style={{ padding: 12, marginTop: 4 }}>
-          {/* A receipt, not a sentence. No fee row since 2026-10-06: the
-              card is charged exactly the ticket. */}
+          {/* A receipt, not a sentence. No fee row unless the tick below
+              is on: the card is charged exactly the ticket. */}
           <ul style={{ listStyle: "none", padding: 0, margin: "0 0 10px", fontSize: 14.5 }}>
             <li style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
               <span>{forAll ? `All ${batch!.count} orders for ${batch!.name}` : topUp ? "Still due" : "Ticket (items and tax)"}</span>
@@ -624,10 +652,38 @@ export default function PayControls({
             </li>
           </ul>
           {partBlock}
+          {/* THE CARD SERVICE FEE (Katy, 2026-12-09): the shop's own, for
+              this one charge, only when ticked. Frozen while a charge is
+              unsure, like the amount: the retry must send the same thing. */}
+          {cardFeeOffered() && (
+            <div style={{ margin: "0 0 10px", fontSize: 14.5 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <input type="checkbox" checked={withFee} disabled={busy || unsure} onChange={(e) => setWithFee(e.target.checked)} />
+                Add the {cardFeePctLabel()} card service fee
+              </label>
+              {withFee && !partError && (
+                <>
+                  <ul style={{ listStyle: "none", padding: 0, margin: "8px 0 0" }}>
+                    <li style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                      <span>{cardFeeLineName()}</span>
+                      <span>{dollars(feeCents)}</span>
+                    </li>
+                    <li style={{ display: "flex", justifyContent: "space-between", gap: 10, borderTop: "1px solid var(--line)", marginTop: 4, paddingTop: 4, fontWeight: 700 }}>
+                      <span>Charged to the card</span>
+                      <span>{dollars(charge + feeCents)}</span>
+                    </li>
+                  </ul>
+                  <span style={{ display: "block", margin: "6px 0 0", fontSize: 13.5, color: "var(--muted)" }}>
+                    Credit cards only, never a debit card. Tell the customer the fee before you charge.
+                  </span>
+                </>
+              )}
+            </div>
+          )}
           <div ref={holderRef} />
           <p style={{ margin: "10px 0 0", display: "flex", gap: 14, alignItems: "center" }}>
             <button type="button" className="btn btn--solid" disabled={busy || !ready || !!partError} onClick={() => pay("card")}>
-              {!ready ? "Opening card field…" : busy ? "Charging…" : `Charge ${dollars(charge)}`}
+              {!ready ? "Opening card field…" : busy ? "Charging…" : `Charge ${dollars(charge + feeCents)}`}
             </button>
             <button type="button" disabled={busy || unsure} onClick={close} style={{ ...textButton, fontSize: 13.5, color: "var(--muted)" }}>
               Never mind

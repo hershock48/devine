@@ -118,6 +118,13 @@ export const refundableCents = (o: { payment?: { totalCents: number } | null; to
     Total paid all state. */
 export const grossPaidCents = (o: { payment?: { totalCents: number } | null; topUps?: { totalCents: number }[] }): number =>
   (o.payment?.totalCents ?? 0) + (o.topUps ?? []).reduce((s, p) => s + p.totalCents, 0);
+/** The customer-paid fees inside those charges: the Convenience fee on a
+    website order, the shop's card service fee on a card keyed at the
+    board (lib/card-fee.ts), over the first payment and every top-up. The
+    ticket's fee row and its Total paid read this, so Total plus the fee
+    is what the payment rows add up to. */
+export const feesPaidCents = (o: { payment?: { feeCents: number } | null; topUps?: { feeCents: number }[] }): number =>
+  (o.payment?.feeCents ?? 0) + (o.topUps ?? []).reduce((s, p) => s + p.feeCents, 0);
 /** Whether Square holds any of this order's money (a card, cash or
     register payment, or a top-up of one). One copy: a refund of such an
     order is made from the Square dashboard, the by-hand mark on it cannot
