@@ -4,6 +4,8 @@ import { shopMail } from "@/lib/mail";
 import { money, type Product } from "@/lib/catalog";
 import { getCatalog } from "@/lib/catalog-live";
 import { site, addressOneLine, deliveryFeeFor, deliveryMinimumFor } from "@/lib/site";
+import { byMileOn, milesWords, type DeliveryPrice } from "@/lib/delivery-miles";
+import { priceDelivery } from "@/lib/delivery-lookup";
 import { clock12, isTaxLine, refundableCents, squareMoney, taxFor, taxLineName } from "@/lib/workroom/derive";
 import { occasions as OCCASIONS } from "@/lib/occasions";
 import { block, esc, logoAttachment, longDay, orderTable, phoneLink, shell, textBlock, type MoneyRow } from "@/lib/email-html";
@@ -72,6 +74,13 @@ export type PricedOrder = Omit<IntakePayload, "lines"> & {
   /** Michigan sales tax on the items (site.taxRate), never on delivery or
       the online fee. Charged and shown everywhere the subtotal is. */
   tax: number;
+  /** What the delivery costs and how that was reached (by the miles, or by
+      the zip sheet). Absent on a pickup, and on a delivery to a zip off the
+      sheet, which the website does not price. */
+  delivery?: DeliveryPrice;
+  /** The delivery figure the cart showed, in cents, when it sent one. The
+      card route will not charge a different one (order/route.ts). */
+  shownDeliveryCents?: number;
 };
 
 const str = (v: unknown, max: number): string =>
@@ -164,6 +173,25 @@ export async function priceOrder(raw: unknown): Promise<{ order: PricedOrder } |
     }
   }
 
+  // THE DELIVERY PRICE, worked out once, here, for every order shape: by
+  // the miles to the address when that switch is on and the address is
+  // found, else by her zip sheet (delivery-lookup.ts). By the mile, the
+  // order must carry the delivery figure its page showed (every cart
+  // since 2026-12 sends one). A page old enough to send none is showing
+  // a price that no longer holds, so it is asked to reload, and a
+  // hand-built request cannot leave the figure out to be handed the
+  // cheaper of the two prices.
+  const shownDeliveryRaw = (p as { shownDeliveryCents?: unknown }).shownDeliveryCents;
+  const shownDeliveryCents = typeof shownDeliveryRaw === "number" && Number.isFinite(shownDeliveryRaw) && shownDeliveryRaw >= 0 ? Math.round(shownDeliveryRaw) : undefined;
+  let delivery: DeliveryPrice | undefined;
+  if (fulfillment === "delivery") {
+    const sheet = deliveryFeeFor(zip);
+    if (sheet !== undefined && byMileOn() && shownDeliveryCents === undefined) {
+      return { error: "Our delivery prices changed while this page was open, so the order was not placed and nothing was charged. Reload the page to see the delivery price, then check out again." };
+    }
+    delivery = sheet === undefined ? undefined : await priceDelivery({ street, town, zip });
+  }
+
   const occasionRaw = str(p.occasion, 40);
   const occasion = (OCCASIONS as readonly string[]).includes(occasionRaw) ? occasionRaw : "";
 
@@ -192,9 +220,16 @@ export async function priceOrder(raw: unknown): Promise<{ order: PricedOrder } |
       cardMessage: str(p.cardMessage, site.cardMessageMax),
       notes: str(p.notes, 600),
       ...(billing ? { billing } : {}),
+      ...(delivery ? { delivery } : {}),
+      ...(shownDeliveryCents !== undefined ? { shownDeliveryCents } : {}),
     },
   };
 }
+
+/** "Delivery (49015)", or "Delivery (12.4 miles)" when the miles priced it:
+    the row label on the customer's emailed copy. */
+const deliveryRowLabel = (o: PricedOrder): string =>
+  o.delivery?.by === "mile" ? `Delivery (${milesWords(o.delivery.miles)})` : `Delivery (${o.zip})`;
 
 /**
  * DV-0821-4183: date so the counter reads at a glance on a fridge printout, then
@@ -249,7 +284,12 @@ export function shopTicket(o: PricedOrder, paid?: PaidOnline): string {
     "",
     paid
       ? `Subtotal ${money(o.subtotal)} + ${money(o.tax)} sales tax${paid.deliveryCents ? ` + ${money(paid.deliveryCents / 100)} delivery` : ""} + ${money(paid.feeCents / 100)} convenience fee = ${money(paid.totalCents / 100)} PAID`
-      : `Subtotal ${money(o.subtotal)} + ${money(o.tax)} sales tax (delivery not in this figure; settled on the confirm call)`,
+      : o.fulfillment === "delivery" && o.delivery?.by === "mile"
+        // By the mile the zip sheet on the wall no longer gives this
+        // figure, so the ticket carries it: the customer's copy shows the
+        // same delivery and the same total.
+        ? `Subtotal ${money(o.subtotal)} + ${money(o.tax)} sales tax + ${money(o.delivery.fee)} delivery (${milesWords(o.delivery.miles)}, by the mile) = ${money(Math.round((o.subtotal + o.tax + o.delivery.fee) * 100) / 100)} due. The customer was shown this total.`
+        : `Subtotal ${money(o.subtotal)} + ${money(o.tax)} sales tax (delivery not in this figure; settled on the confirm call)`,
     "",
     `Card message: ${o.cardMessage || "(none)"}`,
     o.notes ? `Notes: ${o.notes}` : null,
@@ -309,15 +349,15 @@ function customerCopyHtml(o: PricedOrder, paid?: PaidOnline): string {
   const rows: MoneyRow[] = [{ label: "Subtotal", value: money(o.subtotal) }, { label: taxLineName, value: money(o.tax) }];
   const withTax = Math.round((o.subtotal + o.tax) * 100) / 100;
   if (paid) {
-    if (paid.deliveryCents) rows.push({ label: `Delivery (${o.zip})`, value: money(paid.deliveryCents / 100) });
+    if (paid.deliveryCents) rows.push({ label: deliveryRowLabel(o), value: money(paid.deliveryCents / 100) });
     rows.push({ label: "Online ordering fee", value: money(paid.feeCents / 100), muted: true });
     rows.push({ label: "Paid by card", value: money(paid.totalCents / 100), strong: true });
   } else if (o.fulfillment === "delivery") {
     // The same arithmetic the cart showed: the zip's fee and the total
     // due on the call, or a plain word that delivery is priced on the call.
-    const fee = deliveryFeeFor(o.zip);
+    const fee = o.delivery?.fee ?? deliveryFeeFor(o.zip);
     if (fee !== undefined) {
-      rows.push({ label: `Delivery (${o.zip})`, value: money(fee) });
+      rows.push({ label: deliveryRowLabel(o), value: money(fee) });
       rows.push({ label: "Total due when we call", value: money(Math.round((withTax + fee) * 100) / 100), strong: true });
     } else {
       rows.push({ label: "Delivery", value: "priced on the call", muted: true });

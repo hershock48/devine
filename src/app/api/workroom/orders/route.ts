@@ -2,6 +2,7 @@ import { resolveSquare, squareApp } from "@/lib/square/oauth";
 import { square, squareConfig, SquareError } from "@/lib/square/client";
 import { NextResponse } from "next/server";
 import { deliveryFeeFor, site } from "@/lib/site";
+import { deliveryLabel } from "@/lib/delivery-miles";
 import { isWorkroomAuthed, isWorkroomOwner } from "@/lib/workroom/auth";
 import { getStore, newId, type DeliveredWhy, type OrderStatus, type WorkroomLine, type WorkroomOrder } from "@/lib/workroom/store";
 import { duplicateMessage, looksLikeDuplicate, sameDelivery } from "@/lib/workroom/duplicate";
@@ -180,7 +181,11 @@ async function parseBody(p: Record<string, unknown>, cache: PriceCache = { stemP
   if (fulfillment === "delivery") {
     const typed = typeof p.deliveryFee === "number" && Number.isFinite(p.deliveryFee) && p.deliveryFee >= 0 ? p.deliveryFee : undefined;
     const fee = typed !== undefined ? Math.round(typed * 100) / 100 : deliveryFeeFor(zip);
-    if (fee !== undefined) lines.push({ slug: null, name: deliveryLineName(zip), qty: 1, each: fee });
+    // By the mile (2026-12): when the form's fee is the by-the-mile price
+    // it sends the miles too, and the line says them ("Delivery (49015,
+    // 12.4 miles)"). A label only; the fee is the number the form showed.
+    const miles = typed !== undefined && typeof p.deliveryMiles === "number" && Number.isFinite(p.deliveryMiles) && p.deliveryMiles >= 0 && p.deliveryMiles <= 200 ? p.deliveryMiles : undefined;
+    if (fee !== undefined) lines.push({ slug: null, name: miles !== undefined ? deliveryLabel(zip, { by: "mile", miles, fee }) : deliveryLineName(zip), qty: 1, each: fee });
   }
   // NEEDED BY: HH:MM on the clock, "9:30" padded to "09:30", anything
   // else refused in words rather than dropped, so a time the form showed

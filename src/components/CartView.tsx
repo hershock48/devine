@@ -6,6 +6,7 @@ import ProductImage from "@/components/ProductImage";
 import { money, type Product } from "@/lib/catalog";
 import { useProducts } from "@/components/CatalogContext";
 import { deliveryFeeFor, deliveryMinimumFor, site } from "@/lib/site";
+import { byMileOn, leastFeeWords, mileRuleWords, milesWords } from "@/lib/delivery-miles";
 import { href } from "@/lib/nav";
 import { occasions } from "@/lib/occasions";
 import { loadSquareSdk, type BillingContact, type SquareCard } from "@/lib/square/web-sdk";
@@ -85,6 +86,56 @@ const newAttemptId = () =>
 
 type CardConfig = { cards: boolean; applicationId?: string; locationId?: string; env?: string; feeCents?: number };
 
+/*
+  DELIVERY BY THE MILE (2026-12; the switch and the rates are in site.ts).
+  The price of a delivery then depends on the street address, not only the
+  zip, so the cart asks the server what this address costs
+  (/api/delivery/quote) once the street, town and zip are in, and shows
+  that figure before the card is asked for. A quote belongs to one exact
+  address (its key); change a letter of the street and the old quote no
+  longer counts. The server prices the order again by the same rule and
+  will not charge a figure this page did not show (api/order).
+*/
+type MileQuote = { key: string; by: "mile" | "sheet"; feeCents: number; miles?: number };
+
+const quoteKey = (street: string, town: string, zip: string): string =>
+  `${street.trim().replace(/\s+/g, " ").toLowerCase()}|${town.trim().replace(/\s+/g, " ").toLowerCase()}|${zip.trim()}`;
+
+/** How long the cart waits for a delivery price before the sheet's stands.
+    The server gives the map lookup 4.5 seconds of this. */
+const QUOTE_WAIT_MS = 8000;
+
+/** What the server says this address costs. Never throws: if the question
+    itself fails (offline, a server hiccup), the answer is her zip sheet's
+    price, the same one the server falls back to. */
+async function askDeliveryQuote(street: string, town: string, zip: string): Promise<MileQuote> {
+  const key = quoteKey(street, town, zip);
+  const sheet = deliveryFeeFor(zip.trim());
+  const fallback: MileQuote = { key, by: "sheet", feeCents: Math.round((sheet ?? 0) * 100) };
+  // A stalled connection must not leave the button on "Pricing the
+  // delivery" for good: past the wait, the sheet price stands, as it does
+  // for every other failure.
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), QUOTE_WAIT_MS);
+  try {
+    const r = await fetch("/api/delivery/quote", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ street, town, zip: zip.trim() }),
+      signal: stop.signal,
+    });
+    const j = await r.json().catch(() => null);
+    if (r.ok && j?.ok && typeof j.feeCents === "number" && Number.isFinite(j.feeCents) && j.feeCents >= 0) {
+      return { key, by: j.by === "mile" ? "mile" : "sheet", feeCents: Math.round(j.feeCents), miles: typeof j.miles === "number" ? j.miles : undefined };
+    }
+  } catch {
+    // falls through to the sheet price
+  } finally {
+    clearTimeout(timer);
+  }
+  return fallback;
+}
+
 /**
  * The cart's add-on strip. Three small things a flower buyer adds at the
  * last moment in a real shop: the chocolates by the register, the tea, the
@@ -116,6 +167,11 @@ export default function CartView() {
   const [checkingOut, setCheckingOut] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>({ state: "idle" });
   const attemptRef = useRef<string>("");
+  /** True from the moment a card payment was sent and not answered until
+      that attempt is settled. While it is, a reply that stopped a later
+      send before the card processor was asked must not forget the attempt
+      (see submit). */
+  const unsureRef = useRef(false);
 
   /*
     THE CARD MESSAGE IS WRITTEN HERE, NOT ON THE PHONE. Someone ordering funeral
@@ -133,6 +189,8 @@ export default function CartView() {
   const [street, setStreet] = useState("");
   const [town, setTown] = useState("");
   const [zip, setZip] = useState("");
+  /** The server's price for one exact delivery address (see MileQuote). */
+  const [quote, setQuote] = useState<MileQuote | null>(null);
   const [date, setDate] = useState("");
   const [occasion, setOccasion] = useState("");
   const [notes, setNotes] = useState("");
@@ -161,6 +219,8 @@ export default function CartView() {
   const holderRef = useRef<HTMLDivElement | null>(null);
   const zipCartRef = useRef<HTMLInputElement | null>(null);
   const zipRef = useRef<HTMLInputElement | null>(null);
+  const streetRef = useRef<HTMLInputElement | null>(null);
+  const townRef = useRef<HTMLInputElement | null>(null);
   const sentHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   /* The confirmation is much shorter than the form it replaces, so the
@@ -191,6 +251,16 @@ export default function CartView() {
       const dom = (checkingOut ? zipRef.current : zipCartRef.current)?.value;
       if (dom === undefined) return;
       setZip((cur) => (dom !== cur ? dom : cur));
+      // By the mile the price hangs off the street and the town as well,
+      // so an autofilled street or town is read back the same way. Without
+      // this the boxes look full, no price is asked for, and the button
+      // sits on "Enter the delivery address".
+      if (checkingOut && byMileOn()) {
+        const st = streetRef.current?.value;
+        const tw = townRef.current?.value;
+        if (st !== undefined) setStreet((cur) => (st !== cur ? st : cur));
+        if (tw !== undefined) setTown((cur) => (tw !== cur ? tw : cur));
+      }
     }, 400);
     return () => clearInterval(t);
   }, [checkingOut]);
@@ -204,8 +274,42 @@ export default function CartView() {
 
   const delivering0 = fulfillment === "delivery";
   const zipTrim = zip.trim();
-  const deliveryFee = delivering0 ? deliveryFeeFor(zipTrim) : undefined;
+  /** Her zip sheet: the list of places we deliver to, and the price of a
+      delivery whenever the miles do not set it. */
+  const sheetFee = delivering0 ? deliveryFeeFor(zipTrim) : undefined;
+  /** By the mile applies to this delivery: the switch is on and the zip is
+      one we deliver to. */
+  const mileMode = byMileOn() && sheetFee !== undefined;
+  const addrKey = quoteKey(street, town, zipTrim);
+  /** Enough of an address to ask about. A place with no house number
+      ("the hospital") still asks: the server answers with the sheet price. */
+  const addressReady = street.trim().length >= 3 && town.trim().length >= 2;
+  /** The quote for the address in the boxes right now, if we have it. */
+  const liveQuote = sheetFee !== undefined && quote && quote.key === addrKey ? quote : null;
+  /** By the mile, the price waits for the address: until the quote for
+      THIS address is in, there is no delivery figure to show or charge. */
+  const quotePending = mileMode && !liveQuote;
+  const deliveryFee = sheetFee === undefined ? undefined : liveQuote ? liveQuote.feeCents / 100 : sheetFee;
   const deliveryMin = delivering0 ? deliveryMinimumFor(zipTrim) : 0;
+  /** The delivery row's label in the totals: the miles when they set the price. */
+  const deliveryRowLabel = liveQuote?.by === "mile" && liveQuote.miles !== undefined ? `Delivery (${milesWords(liveQuote.miles)})` : `Delivery (${zipTrim})`;
+
+  /* Ask for the price once the address has stopped changing for a moment.
+     Only at checkout (the street is not asked before it), only by the
+     mile, and never twice for the same address. */
+  useEffect(() => {
+    if (!mileMode || !checkingOut || !addressReady || liveQuote) return;
+    let dead = false;
+    const t = setTimeout(() => {
+      askDeliveryQuote(street, town, zipTrim).then((q) => {
+        if (!dead) setQuote(q);
+      });
+    }, 900);
+    return () => {
+      dead = true;
+      clearTimeout(t);
+    };
+  }, [mileMode, checkingOut, addressReady, liveQuote, street, town, zipTrim]);
   /** The minimum is a gate (Kevin, 2026-10-13): under it, a delivery
       order cannot be sent at all, paid or not, and the cart says exactly
       how much more qualifies it. Applies whatever the zip; the sheet's
@@ -239,7 +343,11 @@ export default function CartView() {
       <p style={{ fontSize: 14.5, margin: "6px 0 0", fontWeight: 600, color: belowMin ? "var(--rose-ink)" : "var(--green)" }}>
         {belowMin
           ? <>{money(deliveryMin - subtotal)} more for delivery to {zipTrim}, or choose pickup.</>
-          : <>Delivery to {zipTrim}: {money(deliveryFee)}.</>}
+          : !mileMode
+            ? <>Delivery to {zipTrim}: {money(deliveryFee)}.</>
+            : liveQuote
+              ? <>Delivery to this address is {money(deliveryFee)}{liveQuote.by === "mile" && liveQuote.miles !== undefined ? ` (${milesWords(liveQuote.miles)} from our shop)` : ""}.</>
+              : <>Delivery to {zipTrim} is {mileRuleWords()}{leastFeeWords() ? ` (${leastFeeWords()})` : ""}. You&rsquo;ll see the exact price at checkout, once the address is in.</>}
       </p>
     </div>
   );
@@ -344,6 +452,22 @@ export default function CartView() {
     setName(dName); setPhone(dPhone); setEmail(dEmail);
     setRecipient(dRecipient); setRecipientPhone(dRecipientPhone); setStreet(dStreet); setTown(dTown); setZip(dZip);
 
+    // THE DELIVERY FIGURE ON THE SCREEN MUST BE THIS ADDRESS'S. Autofill
+    // can change the boxes without React hearing (the reason the DOM is
+    // read above), so the address being sent may not be the one the quote
+    // was for. Then the price is asked now, shown, and the customer
+    // presses the button again with the right total in front of them.
+    // Nothing has been sent or charged at this point.
+    if (delivering && byMileOn() && deliveryFeeFor(dZip.trim()) !== undefined) {
+      const key = quoteKey(dStreet, dTown, dZip.trim());
+      if (!quote || quote.key !== key) {
+        const q = await askDeliveryQuote(dStreet, dTown, dZip.trim());
+        setQuote(q);
+        setOutcome({ state: "invalid", message: `Delivery to this address is ${money(q.feeCents / 100)}. Check the total, then press the button again.` });
+        return;
+      }
+    }
+
     // Tokenize first when paying by card: no token, no POST, and the
     // message names what to fix. The card number itself never leaves
     // Square's iframe.
@@ -392,6 +516,8 @@ export default function CartView() {
       // What this page showed, so the server can refuse a stale cart
       // before charging (intake.ts priceOrder).
       shownSubtotalCents: Math.round(subtotal * 100),
+      // And the delivery figure it showed, for the same reason.
+      shownDeliveryCents: delivering && deliveryFee !== undefined ? deliveryCents : undefined,
       name: dName, phone: dPhone, email: dEmail, fulfillment,
       recipient: delivering ? dRecipient : "",
       recipientPhone: delivering ? dRecipientPhone : "",
@@ -411,13 +537,41 @@ export default function CartView() {
       const body = await res.json().catch(() => null);
       if (res.ok && body?.ok) {
         attemptRef.current = "";
+        unsureRef.current = false;
         setOutcome({ state: "sent", number: body.number, paid: body.paid });
         clear();
       } else if (res.status === 400 || res.status === 402 || res.status === 503) {
-        // A definite no: nothing was charged, the server says why. The
-        // next try is a new attempt.
-        attemptRef.current = "";
-        setOutcome({ state: "invalid", message: body?.error || "Something in the order needs another look." });
+        // A definite no to THIS send: it charged nothing, the server says
+        // why, and the next try is a new attempt. One case keeps the
+        // attempt: an earlier send of it went unanswered (the card "may or
+        // may not have been charged") and this one was stopped before the
+        // card processor was asked (a 400: the delivery priced differently
+        // this time, a day that has since closed). Forgetting the attempt
+        // there would let the next press charge a card the first send had
+        // already charged; kept, that press is answered "already went
+        // through" if it did, and charges once if it did not.
+        const stillUnsure = unsureRef.current && res.status === 400;
+        if (!stillUnsure) {
+          attemptRef.current = "";
+          unsureRef.current = false;
+        }
+        // The server priced this delivery differently from the figure
+        // sent: take its price, so the total on the screen is the one the
+        // next press will pay.
+        const d = body?.delivery;
+        if (d && typeof d.feeCents === "number" && Number.isFinite(d.feeCents) && d.feeCents >= 0) {
+          setQuote({ key: quoteKey(dStreet, dTown, dZip.trim()), by: d.by === "mile" ? "mile" : "sheet", feeCents: Math.round(d.feeCents), miles: typeof d.miles === "number" ? d.miles : undefined });
+        }
+        const repriced = !!d && typeof d.feeCents === "number" && Number.isFinite(d.feeCents) && d.feeCents >= 0;
+        setOutcome({
+          state: "invalid",
+          // The server's words for a new delivery price say "nothing was
+          // charged", which is true of this send and not known of the
+          // first one.
+          message: stillUnsure && repriced
+            ? `Delivery to this address now comes to ${money(Math.round(d.feeCents) / 100)}, and the total is updated. Your first payment may already have gone through. Press the button once more: if it did, we will say so and not charge again.`
+            : body?.error || "Something in the order needs another look.",
+        });
       } else if (res.status === 409 && cardPayload) {
         // This attempt already charged (a doubled send, or the retry after
         // a lost answer). The order is in; nothing to redo.
@@ -425,6 +579,7 @@ export default function CartView() {
       } else if (cardPayload) {
         // Sent, unanswered. The attempt id is kept so a retry cannot be a
         // second charge, and the words say "may have", not "did not".
+        unsureRef.current = true;
         setOutcome({
           state: "unsure",
           message: body?.error || `We did not hear back after sending your payment, so your card may or may not have been charged. You can try once more: if the first payment went through, we will say so and not charge again. Or call the shop at ${site.phone}.`,
@@ -436,6 +591,7 @@ export default function CartView() {
       // The fetch itself failed: offline, or the site is down. Same honesty,
       // and for a card the same "unsure" (the request may have arrived).
       if (cardPayload) {
+        unsureRef.current = true;
         setOutcome({ state: "unsure", message: `The connection dropped after your payment was sent, so your card may or may not have been charged. You can try once more: if the first payment went through, we will say so and not charge again. Or call the shop at ${site.phone}.` });
       } else {
         setOutcome({ state: "unreached", reason: "send-failed" });
@@ -724,12 +880,12 @@ export default function CartView() {
                       </label>
                       <label>
                         <span style={labelText}>Street address</span>
-                        <input name="street" value={street} onChange={(e) => setStreet(e.target.value)} required autoComplete="street-address" style={field} />
+                        <input ref={streetRef} name="street" value={street} onChange={(e) => setStreet(e.target.value)} required autoComplete="street-address" style={field} />
                       </label>
                       <div style={{ display: "grid", gap: 16, gridTemplateColumns: "1fr minmax(110px, 140px)" }}>
                         <label>
                           <span style={labelText}>Town</span>
-                          <input name="town" value={town} onChange={(e) => setTown(e.target.value)} required autoComplete="address-level2" style={field} />
+                          <input ref={townRef} name="town" value={town} onChange={(e) => setTown(e.target.value)} required autoComplete="address-level2" style={field} />
                         </label>
                         <label>
                           <span style={labelText}>Zip</span>
@@ -846,13 +1002,13 @@ export default function CartView() {
                         </li>
                         {delivering && deliveryFee !== undefined && (
                           <li style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                            <span>Delivery ({zipTrim})</span>
-                            <span>{money(deliveryFee)}</span>
+                            <span>{quotePending ? "Delivery" : deliveryRowLabel}</span>
+                            <span>{quotePending ? "by the mile" : money(deliveryFee)}</span>
                           </li>
                         )}
                         <li style={{ display: "flex", justifyContent: "space-between", gap: 10, borderTop: "1px solid var(--line)", marginTop: 4, paddingTop: 4, fontWeight: 700 }}>
                           <span>Total due</span>
-                          <span>{money(baseCents / 100)}</span>
+                          <span>{quotePending ? "once the address is in" : money(baseCents / 100)}</span>
                         </li>
                       </ul>
                       {cfg.cards && (
@@ -915,8 +1071,8 @@ export default function CartView() {
                         </li>
                         {delivering && deliveryFee !== undefined && (
                           <li style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                            <span>Delivery ({zipTrim})</span>
-                            <span>{money(deliveryFee)}</span>
+                            <span>{quotePending ? "Delivery" : deliveryRowLabel}</span>
+                            <span>{quotePending ? "by the mile" : money(deliveryFee)}</span>
                           </li>
                         )}
                         <li style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
@@ -925,7 +1081,7 @@ export default function CartView() {
                         </li>
                         <li style={{ display: "flex", justifyContent: "space-between", gap: 10, borderTop: "1px solid var(--line)", marginTop: 4, paddingTop: 4, fontWeight: 700 }}>
                           <span>Total</span>
-                          <span>{money(cardTotalCents / 100)}</span>
+                          <span>{quotePending ? "once the address is in" : money(cardTotalCents / 100)}</span>
                         </li>
                       </ul>
                       <div ref={holderRef} />
@@ -949,7 +1105,7 @@ export default function CartView() {
                   <button
                     className="btn btn--solid"
                     type="submit"
-                    disabled={outcome.state === "sending" || belowMin || zipBlocked || cardFailed || (payMethod === "card" && cardAllowed && !cardReady)}
+                    disabled={outcome.state === "sending" || belowMin || zipBlocked || quotePending || cardFailed || (payMethod === "card" && cardAllowed && !cardReady)}
                   >
                     {outcome.state === "sending"
                       ? payMethod === "card" ? "Charging…" : "Sending…"
@@ -957,6 +1113,8 @@ export default function CartView() {
                         ? "Enter a delivery zip"
                         : belowMin
                           ? `${money(deliveryMin - subtotal)} more for delivery`
+                          : quotePending
+                            ? addressReady ? "Pricing the delivery…" : "Enter the delivery address"
                           : cardFailed
                             ? "Card entry did not open"
                             : payMethod === "card" && cardAllowed
@@ -968,6 +1126,8 @@ export default function CartView() {
                       ? "The zip prices the delivery."
                       : belowMin
                         ? `${money(deliveryMin - subtotal)} more for delivery, or pickup.`
+                        : quotePending
+                          ? "The address prices the delivery."
                         : payMethod === "card" && cardAllowed
                           ? "Charged once, when you tap the button."
                           : "Nothing is charged online."}

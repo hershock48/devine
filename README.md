@@ -364,6 +364,105 @@ homepage hero, shop-3 the homepage band, shop-2 greening, shop-1 about.
 - **The quote math lives in one importless file** (`quote-math.ts`) used by the
   list, the builder and the print. Change the model there and nowhere else.
 
+## Delivery by the mile
+
+Built 2026-12-09 and **switched off**. Katy, through Kevin: "$1.00 / mile",
+"lets go for both and see how that works for us", "the minimum should stay".
+
+**The switch and the rates are one block in `src/lib/site.ts`** (`deliveryByMile`).
+Off, every delivery is priced by her zip sheet exactly as before and nothing below
+runs. Three answers are still owed before it goes on, and the numbers in that block
+are a reading of her note until she gives them:
+
+- Do the miles count one way, or there and back? (`roundTrip`)
+- Does a flat amount come first, before the miles? (`baseFee`)
+- What is the least a delivery costs, however close? (`leastFee`, set to the
+  $8.95 Marshall pays today)
+
+The $45 and $55 order minimums are untouched: she said the minimum stays.
+
+**How a delivery is priced with the switch on.** The zip sheet is still the list of
+places the website delivers to. For an address in one of those zips:
+
+1. The address is placed on the map by the US Census Bureau's public address finder
+   (free, no account, no key). It is sent the street, town, state and zip, and
+   nothing about who is ordering or receiving.
+2. The driving miles from the shop door are read from a table that ships inside
+   the site (`src/lib/delivery-miles-data.ts`): a point about every 90 metres on
+   every road in the area, each carrying the miles by the route a driver would
+   take. No map company is asked for a route, so there is no account, no bill, and
+   the same address always gets the same miles.
+3. `feeForMiles` in `src/lib/delivery-miles.ts` does the sum. That one function
+   prices the cart, the charge, the board's phone form and the sentence on the
+   delivery page.
+
+**Every failure ends at the zip sheet.** The finder is down or slow (4.5 seconds is
+the wait), the address is not one it knows, the spot is not near a road in the
+table: the delivery is priced the way it was before. Nobody is told "we cannot price
+this" because a lookup failed.
+
+**Nobody pays a delivery figure they were not shown.** The cart asks
+`/api/delivery/quote` once the street, town and zip are in, shows the figure, and
+sends it with the order (`shownDeliveryCents`). The order route prices the delivery
+again and, if its figure differs, sends nothing, charges nothing and answers with
+the right price for the cart to show, whether the order is paid by card or on the
+confirming call. With the switch on, a delivery order that carries no figure at all
+(a page left open since before 2026-12, or a hand-built request) is refused and
+asked to reload, so leaving the figure out cannot buy the cheaper of the two prices.
+
+**One address can price two ways, a minute apart.** The finder answers on one try
+and not on the next, so the same delivery reads `Delivery (49017, 13.2 miles)` once
+and `Delivery (49017)` the next time. Three rules keep that from costing anyone:
+
+- The card charge's idempotency key carries the delivery as its zip alone, never
+  the label or the price (`keyLines` in `src/app/api/order/route.ts`). A retry
+  after a lost answer is then refused by Square as the same purchase, whichever
+  way the delivery priced that time. With the switch off the key is unchanged.
+- The cart keeps its attempt id while a payment is unanswered, even when the next
+  reply is "the delivery price changed" (`unsureRef` in `CartView.tsx`). The press
+  after that is answered "already went through" if the first one did.
+- A street the finder knows as two places ("500 Michigan Ave" with no East or
+  West) is priced by the sheet when the two would not price alike
+  (`SAME_PLACE_MILES` in `src/lib/delivery-lookup.ts`).
+
+**The shop's ticket email states the by-the-mile figure** on an order paid on the
+call, since the zip sheet on the wall no longer gives it.
+
+**The board.** The phone-order form asks the same question and fills the fee box
+with the by-the-mile price; whoever is on the phone can still type over it (Katy,
+2026-10-06). A by-the-mile line reads `Delivery (49017, 13.2 miles)`; a typed or
+adjusted fee is a plain `Delivery (49017)` line again. An order that was written
+with no delivery line opens for editing at the zip list's price, with the
+by-the-mile figure in the note under the box, so fixing a date never re-prices it.
+
+**Rebuilding the miles table** (new roads, or the shop moves). The road data is
+OpenStreetMap's, fetched through its public Overpass service into any scratch
+folder, never into the repo:
+
+    node tools/delivery-miles.mjs fetch <folder>
+    node tools/delivery-miles.mjs build <folder>
+    node tools/delivery-miles.mjs check
+
+`fetch` can stop part way when the map service is busy; run it again and it carries
+on. `build` refuses to run on part of the map and rewrites
+`src/lib/delivery-miles-data.ts`. `check` compares a sample of the shipped table
+with an independent route planner and prints the differences; read it before
+committing a new table. The shop's own spot on the map, the road speeds and how far
+out the table reaches are constants at the top of the tool.
+
+**How close the miles are.** The table as built 2026-12-09 was compared with two
+independent route planners (OSRM and Valhalla) on 60 spots across the area. On 54 it
+was within 0.3 mile of one of them, on 57 within a mile, and on none was it longer
+than both by more than 0.3. Where it differs it reads shorter, because it took a
+back road the planners did not. The two planners disagreed with each other by more
+than a mile on 10 of the 60, so a customer checking against a phone map will
+sometimes see a different number. Google Maps was not checked: it cannot be asked
+without an account.
+
+**The credit.** OpenStreetMap's licence asks for a credit wherever its data is put
+to public use. The delivery page carries it, in the "What delivery costs" note that
+appears with the switch on.
+
 ## Before this becomes their site
 
 - [x] Launch day, 2026-10-14: the site moved to the root of her domain and the
