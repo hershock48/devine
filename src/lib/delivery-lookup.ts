@@ -33,6 +33,9 @@ const FINDER = "https://geocoding.geo.census.gov/geocoder/locations/address";
     this long for it and no longer. */
 const FINDER_WAIT_MS = 4500;
 const REMEMBER_MS = 6 * 60 * 60 * 1000;
+/** Two matches for one typed address count as the same place when their
+    driving miles are within this of each other. */
+const SAME_PLACE_MILES = 0.5;
 const REMEMBER_MAX = 400;
 
 type Remembered = { at: number; found: MilesFound };
@@ -83,14 +86,26 @@ export async function findMiles(a: DeliveryAddress): Promise<MilesFound> {
     // delivery.
     const usable = (m: FinderMatch) => typeof m?.coordinates?.x === "number" && typeof m?.coordinates?.y === "number";
     const zipOf = (m: FinderMatch) => (typeof m?.addressComponents?.zip === "string" ? m.addressComponents.zip : "");
-    const m = matches.find((x) => usable(x) && zipOf(x) === zip) ?? matches.find((x) => usable(x) && deliveryFeeFor(zipOf(x)) !== undefined);
+    const inZip = matches.filter((x) => usable(x) && zipOf(x) === zip);
+    const pool = inZip.length ? inZip : matches.filter((x) => usable(x) && deliveryFeeFor(zipOf(x)) !== undefined);
+    const m = pool[0];
     if (!m) {
       found = { ok: false, why: "address" };
     } else {
-      const near = milesNear(m.coordinates!.y as number, m.coordinates!.x as number);
-      found = near
-        ? { ok: true, miles: roundMiles(near.miles), matched: typeof m.matchedAddress === "string" ? m.matchedAddress : "" }
-        : { ok: false, why: "map" };
+      const nears = pool.map((x) => milesNear(x.coordinates!.y as number, x.coordinates!.x as number));
+      const near = nears[0];
+      // ONE TYPED ADDRESS, TWO PLACES: "500 Michigan Ave" with no East or
+      // West comes back from the finder as both, and the two can sit
+      // miles apart. Which one the customer means is not ours to guess,
+      // so when the candidates would not price alike the answer is "not
+      // found" and the zip sheet prices the delivery.
+      const known = nears.flatMap((n) => (n ? [n.miles] : []));
+      const apart = known.length > 1 ? Math.max(...known) - Math.min(...known) : 0;
+      found = apart > SAME_PLACE_MILES
+        ? { ok: false, why: "address" }
+        : near
+          ? { ok: true, miles: roundMiles(near.miles), matched: typeof m.matchedAddress === "string" ? m.matchedAddress : "" }
+          : { ok: false, why: "map" };
     }
   } catch (err) {
     console.error("[devine] delivery miles: the address finder did not answer; priced by the zip sheet:", err instanceof Error ? err.message : err);

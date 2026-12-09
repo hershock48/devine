@@ -406,13 +406,34 @@ this" because a lookup failed.
 sends it with the order (`shownDeliveryCents`). The order route prices the delivery
 again and, if its figure differs, sends nothing, charges nothing and answers with
 the right price for the cart to show, whether the order is paid by card or on the
-confirming call. A cart page opened before the switch went on sends no figure and is
-charged the sheet price it is showing.
+confirming call. With the switch on, a delivery order that carries no figure at all
+(a page left open since before 2026-12, or a hand-built request) is refused and
+asked to reload, so leaving the figure out cannot buy the cheaper of the two prices.
+
+**One address can price two ways, a minute apart.** The finder answers on one try
+and not on the next, so the same delivery reads `Delivery (49017, 13.2 miles)` once
+and `Delivery (49017)` the next time. Three rules keep that from costing anyone:
+
+- The card charge's idempotency key carries the delivery as its zip alone, never
+  the label or the price (`keyLines` in `src/app/api/order/route.ts`). A retry
+  after a lost answer is then refused by Square as the same purchase, whichever
+  way the delivery priced that time. With the switch off the key is unchanged.
+- The cart keeps its attempt id while a payment is unanswered, even when the next
+  reply is "the delivery price changed" (`unsureRef` in `CartView.tsx`). The press
+  after that is answered "already went through" if the first one did.
+- A street the finder knows as two places ("500 Michigan Ave" with no East or
+  West) is priced by the sheet when the two would not price alike
+  (`SAME_PLACE_MILES` in `src/lib/delivery-lookup.ts`).
+
+**The shop's ticket email states the by-the-mile figure** on an order paid on the
+call, since the zip sheet on the wall no longer gives it.
 
 **The board.** The phone-order form asks the same question and fills the fee box
 with the by-the-mile price; whoever is on the phone can still type over it (Katy,
 2026-10-06). A by-the-mile line reads `Delivery (49017, 13.2 miles)`; a typed or
-adjusted fee is a plain `Delivery (49017)` line again.
+adjusted fee is a plain `Delivery (49017)` line again. An order that was written
+with no delivery line opens for editing at the zip list's price, with the
+by-the-mile figure in the note under the box, so fixing a date never re-prices it.
 
 **Rebuilding the miles table** (new roads, or the shop moves). The road data is
 OpenStreetMap's, fetched through its public Overpass service into any scratch

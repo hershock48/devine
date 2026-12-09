@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { priceOrder, sendOrder, type PaidOnline, type PricedOrder } from "@/lib/intake";
 import { site } from "@/lib/site";
-import { deliveryLabel, milesWords } from "@/lib/delivery-miles";
+import { byMileOn, deliveryLabel, milesWords } from "@/lib/delivery-miles";
 import { cardsEnabled } from "@/lib/square/cards";
 import { chargeBoardOrder, isIdempotencyReuse, isPaymentUnsure, webFeeCents } from "@/lib/square/payments";
 import { getStore, newId, type OrderPayment, type SquareSale, type WorkroomOrder } from "@/lib/workroom/store";
@@ -157,6 +157,20 @@ async function paidFlow(order: PricedOrder, sourceId: string, attempt: string) {
     ...(order.tax > 0 ? [{ name: taxLineName, qty: 1, each: order.tax }] : []),
     ...(deliveryFee > 0 ? [{ name: deliveryLabel(order.zip, order.delivery), qty: 1, each: deliveryFee }] : []),
   ];
+  /*
+    BY THE MILE, THE KEY BELOW NAMES WHERE THE DELIVERY GOES, NOT HOW IT
+    WAS PRICED (2026-12-09). One address can be priced by the miles on one
+    try and by the zip sheet on the next, when the map lookup has a bad
+    minute in between, and the delivery line then reads differently and
+    can cost differently. With that line in the key, the retry of a charge
+    that did go through would look like a different purchase and charge
+    the card a second time. So the delivery rides in the key as its zip
+    alone. With the switch off a zip has one label and one price, and the
+    key is the one it always was.
+  */
+  const keyLines = byMileOn() && order.fulfillment === "delivery"
+    ? [...(deliveryFee > 0 ? chargeLines.slice(0, -1) : chargeLines), { name: deliveryLabel(order.zip), qty: 1 }]
+    : chargeLines;
   /* The website's fee line is the 99 cent platform fee alone since the
      2026-10-06 meeting (the shop's 3% card fee is retired; see site.ts).
      It rides to the Glazed account as app_fee_money. The browser shows the
@@ -183,7 +197,7 @@ async function paidFlow(order: PricedOrder, sourceId: string, attempt: string) {
       // A browser that sends no attempt falls back to the token itself,
       // which still folds a doubled POST into one payment.
       idempotencyKey: attempt
-        ? `web:${attempt}:${JSON.stringify(chargeLines)}:${convenienceCents}`
+        ? `web:${attempt}:${JSON.stringify(keyLines)}:${convenienceCents}`
         : `web:${sourceId}`,
     });
   } catch (err) {

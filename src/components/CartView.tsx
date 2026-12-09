@@ -101,6 +101,10 @@ type MileQuote = { key: string; by: "mile" | "sheet"; feeCents: number; miles?: 
 const quoteKey = (street: string, town: string, zip: string): string =>
   `${street.trim().replace(/\s+/g, " ").toLowerCase()}|${town.trim().replace(/\s+/g, " ").toLowerCase()}|${zip.trim()}`;
 
+/** How long the cart waits for a delivery price before the sheet's stands.
+    The server gives the map lookup 4.5 seconds of this. */
+const QUOTE_WAIT_MS = 8000;
+
 /** What the server says this address costs. Never throws: if the question
     itself fails (offline, a server hiccup), the answer is her zip sheet's
     price, the same one the server falls back to. */
@@ -108,11 +112,17 @@ async function askDeliveryQuote(street: string, town: string, zip: string): Prom
   const key = quoteKey(street, town, zip);
   const sheet = deliveryFeeFor(zip.trim());
   const fallback: MileQuote = { key, by: "sheet", feeCents: Math.round((sheet ?? 0) * 100) };
+  // A stalled connection must not leave the button on "Pricing the
+  // delivery" for good: past the wait, the sheet price stands, as it does
+  // for every other failure.
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), QUOTE_WAIT_MS);
   try {
     const r = await fetch("/api/delivery/quote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ street, town, zip: zip.trim() }),
+      signal: stop.signal,
     });
     const j = await r.json().catch(() => null);
     if (r.ok && j?.ok && typeof j.feeCents === "number" && Number.isFinite(j.feeCents) && j.feeCents >= 0) {
@@ -120,6 +130,8 @@ async function askDeliveryQuote(street: string, town: string, zip: string): Prom
     }
   } catch {
     // falls through to the sheet price
+  } finally {
+    clearTimeout(timer);
   }
   return fallback;
 }
@@ -155,6 +167,11 @@ export default function CartView() {
   const [checkingOut, setCheckingOut] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>({ state: "idle" });
   const attemptRef = useRef<string>("");
+  /** True from the moment a card payment was sent and not answered until
+      that attempt is settled. While it is, a reply that stopped a later
+      send before the card processor was asked must not forget the attempt
+      (see submit). */
+  const unsureRef = useRef(false);
 
   /*
     THE CARD MESSAGE IS WRITTEN HERE, NOT ON THE PHONE. Someone ordering funeral
@@ -202,6 +219,8 @@ export default function CartView() {
   const holderRef = useRef<HTMLDivElement | null>(null);
   const zipCartRef = useRef<HTMLInputElement | null>(null);
   const zipRef = useRef<HTMLInputElement | null>(null);
+  const streetRef = useRef<HTMLInputElement | null>(null);
+  const townRef = useRef<HTMLInputElement | null>(null);
   const sentHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   /* The confirmation is much shorter than the form it replaces, so the
@@ -232,6 +251,16 @@ export default function CartView() {
       const dom = (checkingOut ? zipRef.current : zipCartRef.current)?.value;
       if (dom === undefined) return;
       setZip((cur) => (dom !== cur ? dom : cur));
+      // By the mile the price hangs off the street and the town as well,
+      // so an autofilled street or town is read back the same way. Without
+      // this the boxes look full, no price is asked for, and the button
+      // sits on "Enter the delivery address".
+      if (checkingOut && byMileOn()) {
+        const st = streetRef.current?.value;
+        const tw = townRef.current?.value;
+        if (st !== undefined) setStreet((cur) => (st !== cur ? st : cur));
+        if (tw !== undefined) setTown((cur) => (tw !== cur ? tw : cur));
+      }
     }, 400);
     return () => clearInterval(t);
   }, [checkingOut]);
@@ -508,12 +537,24 @@ export default function CartView() {
       const body = await res.json().catch(() => null);
       if (res.ok && body?.ok) {
         attemptRef.current = "";
+        unsureRef.current = false;
         setOutcome({ state: "sent", number: body.number, paid: body.paid });
         clear();
       } else if (res.status === 400 || res.status === 402 || res.status === 503) {
-        // A definite no: nothing was charged, the server says why. The
-        // next try is a new attempt.
-        attemptRef.current = "";
+        // A definite no to THIS send: it charged nothing, the server says
+        // why, and the next try is a new attempt. One case keeps the
+        // attempt: an earlier send of it went unanswered (the card "may or
+        // may not have been charged") and this one was stopped before the
+        // card processor was asked (a 400: the delivery priced differently
+        // this time, a day that has since closed). Forgetting the attempt
+        // there would let the next press charge a card the first send had
+        // already charged; kept, that press is answered "already went
+        // through" if it did, and charges once if it did not.
+        const stillUnsure = unsureRef.current && res.status === 400;
+        if (!stillUnsure) {
+          attemptRef.current = "";
+          unsureRef.current = false;
+        }
         // The server priced this delivery differently from the figure
         // sent: take its price, so the total on the screen is the one the
         // next press will pay.
@@ -521,7 +562,16 @@ export default function CartView() {
         if (d && typeof d.feeCents === "number" && Number.isFinite(d.feeCents) && d.feeCents >= 0) {
           setQuote({ key: quoteKey(dStreet, dTown, dZip.trim()), by: d.by === "mile" ? "mile" : "sheet", feeCents: Math.round(d.feeCents), miles: typeof d.miles === "number" ? d.miles : undefined });
         }
-        setOutcome({ state: "invalid", message: body?.error || "Something in the order needs another look." });
+        const repriced = !!d && typeof d.feeCents === "number" && Number.isFinite(d.feeCents) && d.feeCents >= 0;
+        setOutcome({
+          state: "invalid",
+          // The server's words for a new delivery price say "nothing was
+          // charged", which is true of this send and not known of the
+          // first one.
+          message: stillUnsure && repriced
+            ? `Delivery to this address now comes to ${money(Math.round(d.feeCents) / 100)}, and the total is updated. Your first payment may already have gone through. Press the button once more: if it did, we will say so and not charge again.`
+            : body?.error || "Something in the order needs another look.",
+        });
       } else if (res.status === 409 && cardPayload) {
         // This attempt already charged (a doubled send, or the retry after
         // a lost answer). The order is in; nothing to redo.
@@ -529,6 +579,7 @@ export default function CartView() {
       } else if (cardPayload) {
         // Sent, unanswered. The attempt id is kept so a retry cannot be a
         // second charge, and the words say "may have", not "did not".
+        unsureRef.current = true;
         setOutcome({
           state: "unsure",
           message: body?.error || `We did not hear back after sending your payment, so your card may or may not have been charged. You can try once more: if the first payment went through, we will say so and not charge again. Or call the shop at ${site.phone}.`,
@@ -540,6 +591,7 @@ export default function CartView() {
       // The fetch itself failed: offline, or the site is down. Same honesty,
       // and for a card the same "unsure" (the request may have arrived).
       if (cardPayload) {
+        unsureRef.current = true;
         setOutcome({ state: "unsure", message: `The connection dropped after your payment was sent, so your card may or may not have been charged. You can try once more: if the first payment went through, we will say so and not charge again. Or call the shop at ${site.phone}.` });
       } else {
         setOutcome({ state: "unreached", reason: "send-failed" });
@@ -828,12 +880,12 @@ export default function CartView() {
                       </label>
                       <label>
                         <span style={labelText}>Street address</span>
-                        <input name="street" value={street} onChange={(e) => setStreet(e.target.value)} required autoComplete="street-address" style={field} />
+                        <input ref={streetRef} name="street" value={street} onChange={(e) => setStreet(e.target.value)} required autoComplete="street-address" style={field} />
                       </label>
                       <div style={{ display: "grid", gap: 16, gridTemplateColumns: "1fr minmax(110px, 140px)" }}>
                         <label>
                           <span style={labelText}>Town</span>
-                          <input name="town" value={town} onChange={(e) => setTown(e.target.value)} required autoComplete="address-level2" style={field} />
+                          <input ref={townRef} name="town" value={town} onChange={(e) => setTown(e.target.value)} required autoComplete="address-level2" style={field} />
                         </label>
                         <label>
                           <span style={labelText}>Zip</span>

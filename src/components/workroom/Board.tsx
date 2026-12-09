@@ -2072,6 +2072,7 @@ const blankStop = (from: Partial<Stop> = {}): Stop => ({
 /** A stored order back into the form's shape, for editing. */
 const stopFromOrder = (o: Order): Stop => {
   const dl = o.lines.find(isDeliveryLine);
+  const listFee = deliveryFeeFor((o.zip ?? "").trim());
   return blankStop({
     fulfillment: o.fulfillment,
     recipient: o.recipient ?? "",
@@ -2080,7 +2081,13 @@ const stopFromOrder = (o: Order): Stop => {
     street: o.street ?? "",
     town: o.town ?? "",
     zip: o.zip ?? "",
-    feeOverride: dl ? String(dl.each) : null,
+    // By the mile, an order written with no delivery line was priced from
+    // the zip list: a website order sent while cards were off, before the
+    // switch went on or when the map lookup missed. Opening it to fix a
+    // date must not quietly re-price it by the mile, so the list's price
+    // is set as its fee. The note under the box still gives the
+    // by-the-mile figure, and whoever is editing can type it in.
+    feeOverride: dl ? String(dl.each) : byMileOn() && o.fulfillment === "delivery" && listFee !== undefined ? String(listFee) : null,
     date: o.date,
     neededBy: o.neededBy ?? "",
     occasion: o.occasion ?? "",

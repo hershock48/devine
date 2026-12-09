@@ -175,20 +175,21 @@ export async function priceOrder(raw: unknown): Promise<{ order: PricedOrder } |
 
   // THE DELIVERY PRICE, worked out once, here, for every order shape: by
   // the miles to the address when that switch is on and the address is
-  // found, else by her zip sheet (delivery-lookup.ts). A cart page that
-  // was opened before by-the-mile was switched on sends no delivery
-  // figure and is showing the sheet price, so the sheet price is what it
-  // is charged: nobody pays a number they were not shown.
+  // found, else by her zip sheet (delivery-lookup.ts). By the mile, the
+  // order must carry the delivery figure its page showed (every cart
+  // since 2026-12 sends one). A page old enough to send none is showing
+  // a price that no longer holds, so it is asked to reload, and a
+  // hand-built request cannot leave the figure out to be handed the
+  // cheaper of the two prices.
   const shownDeliveryRaw = (p as { shownDeliveryCents?: unknown }).shownDeliveryCents;
   const shownDeliveryCents = typeof shownDeliveryRaw === "number" && Number.isFinite(shownDeliveryRaw) && shownDeliveryRaw >= 0 ? Math.round(shownDeliveryRaw) : undefined;
   let delivery: DeliveryPrice | undefined;
   if (fulfillment === "delivery") {
     const sheet = deliveryFeeFor(zip);
-    delivery = sheet === undefined
-      ? undefined
-      : byMileOn() && shownDeliveryCents === undefined
-        ? { fee: sheet, by: "sheet" }
-        : await priceDelivery({ street, town, zip });
+    if (sheet !== undefined && byMileOn() && shownDeliveryCents === undefined) {
+      return { error: "Our delivery prices changed while this page was open, so the order was not placed and nothing was charged. Reload the page to see the delivery price, then check out again." };
+    }
+    delivery = sheet === undefined ? undefined : await priceDelivery({ street, town, zip });
   }
 
   const occasionRaw = str(p.occasion, 40);
@@ -283,7 +284,12 @@ export function shopTicket(o: PricedOrder, paid?: PaidOnline): string {
     "",
     paid
       ? `Subtotal ${money(o.subtotal)} + ${money(o.tax)} sales tax${paid.deliveryCents ? ` + ${money(paid.deliveryCents / 100)} delivery` : ""} + ${money(paid.feeCents / 100)} convenience fee = ${money(paid.totalCents / 100)} PAID`
-      : `Subtotal ${money(o.subtotal)} + ${money(o.tax)} sales tax (delivery not in this figure; settled on the confirm call)`,
+      : o.fulfillment === "delivery" && o.delivery?.by === "mile"
+        // By the mile the zip sheet on the wall no longer gives this
+        // figure, so the ticket carries it: the customer's copy shows the
+        // same delivery and the same total.
+        ? `Subtotal ${money(o.subtotal)} + ${money(o.tax)} sales tax + ${money(o.delivery.fee)} delivery (${milesWords(o.delivery.miles)}, by the mile) = ${money(Math.round((o.subtotal + o.tax + o.delivery.fee) * 100) / 100)} due. The customer was shown this total.`
+        : `Subtotal ${money(o.subtotal)} + ${money(o.tax)} sales tax (delivery not in this figure; settled on the confirm call)`,
     "",
     `Card message: ${o.cardMessage || "(none)"}`,
     o.notes ? `Notes: ${o.notes}` : null,
