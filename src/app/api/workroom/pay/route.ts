@@ -5,6 +5,7 @@ import { resolveSquare } from "@/lib/square/oauth";
 import { chargeBoardOrder, isIdempotencyReuse, isPaymentUnsure } from "@/lib/square/payments";
 import { getStore, type OrderPayment, type WorkroomLine, type WorkroomOrder } from "@/lib/workroom/store";
 import { paymentKey, receiptsAfterPayment, type ReceiptOutcome } from "@/lib/workroom/payment-receipt";
+import { cardFeeCentsOn, cardFeeLineName, cardFeeOffered, cardFeeShares } from "@/lib/card-fee";
 
 /**
  * Where a board order's money gets settled: the card keyed on the order
@@ -56,6 +57,23 @@ const BARE_CHECK_AGAIN = (n: string) => `A check with no number was recorded on 
     for a real overpayment, not enough for a slipped decimal point. */
 const OVER_LIMIT_CENTS = 500_000;
 
+/**
+ * THE SHOP'S CARD SERVICE FEE (Katy, 2026-12-09; lib/card-fee.ts), asked
+ * for by the pane's tick on this one charge. The server works the fee out
+ * itself from the amount it is about to charge, and the pane sends the
+ * figure it showed (shownFeeCents). When the two differ (a board left open
+ * across a change to the rate, or an amount that moved under it) nothing is
+ * charged and the answer says to reload, so no card ever pays a fee the
+ * person keying it did not see. Returns the refusal, or null to go on.
+ */
+function feeRefusal(wantsFee: boolean, shownFeeCents: number | null, feeCents: number): NextResponse | null {
+  if (!wantsFee || shownFeeCents === feeCents) return null;
+  return NextResponse.json(
+    { error: `The card service fee on this charge comes to ${(feeCents / 100).toFixed(2)}, which is not what this screen showed, so nothing was charged. Reload the board, then charge again.` },
+    { status: 409 },
+  );
+}
+
 export async function POST(req: Request) {
   if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
 
@@ -84,6 +102,13 @@ export async function POST(req: Request) {
   const ids = Array.isArray(p.ids) ? [...new Set(p.ids.filter((x): x is string => typeof x === "string"))].slice(0, 20) : [];
   if (!(id || ids.length >= 2) || !method) return NextResponse.json({ error: "Order id and method are required." }, { status: 400 });
   if (method === "card" && !sourceId) return NextResponse.json({ error: "No card token arrived." }, { status: 400 });
+  // The card service fee, when the pane's tick asks for it. On a card
+  // charge only, and only while site.ts offers it; anything else asking is
+  // refused outright rather than quietly charged without it.
+  const wantsFee = p.cardFee === true;
+  const shownFeeCents = typeof p.shownFeeCents === "number" && Number.isInteger(p.shownFeeCents) && p.shownFeeCents >= 0 ? p.shownFeeCents : null;
+  if (wantsFee && method !== "card") return NextResponse.json({ error: "The card service fee goes on a card charge only." }, { status: 400 });
+  if (wantsFee && !cardFeeOffered()) return NextResponse.json({ error: "The card service fee is switched off, so nothing was charged. Reload the board, then charge again." }, { status: 409 });
   // PART OF IT NOW (Kevin, 2026-10-14: "x amount cash and the rest on
   // card, or half on this card and half on another"). An optional amount,
   // in cents; absent means the whole of what is due, as always. What is
@@ -100,7 +125,7 @@ export async function POST(req: Request) {
   }
   if (ids.length >= 2) {
     if (method === "credit") return NextResponse.json({ error: "Credit moves onto one order at a time." }, { status: 400 });
-    return payBatch(ids, method, sourceId, attempt, amountCents, checkNumber);
+    return payBatch(ids, method, sourceId, attempt, amountCents, checkNumber, wantsFee, shownFeeCents);
   }
 
   const store = getStore();
@@ -238,9 +263,14 @@ export async function POST(req: Request) {
     );
   }
 
-  /* No fee at the board since the 2026-10-06 meeting: the shop's 3% card
-     fee is retired (site.ts), and the 99 cent platform fee rides website
-     orders only. Card and cash both charge exactly the lines. */
+  /* No fee at the board unless the pane's tick asked for one (Katy,
+     2026-12-09; lib/card-fee.ts): the shop's card service fee, on the
+     amount this card is charged now, kept by the shop (appFeeCents 0; the
+     99 cent platform fee rides website orders only). Unticked, and on
+     cash always, the charge is exactly the lines, as since 2026-10-06. */
+  const feeCents = wantsFee ? cardFeeCentsOn(payCents) : 0;
+  const refused = feeRefusal(wantsFee, shownFeeCents, feeCents);
+  if (refused) return refused;
   let charged: Awaited<ReturnType<typeof chargeBoardOrder>>;
   try {
     charged = await chargeBoardOrder(cfg, {
@@ -249,7 +279,7 @@ export async function POST(req: Request) {
       lines: lines.map((l) => ({ name: l.name, qty: l.qty, each: l.each })),
       method,
       sourceId,
-      cardFee: { name: "", cents: 0, appFeeCents: 0 },
+      cardFee: { name: cardFeeLineName(), cents: feeCents, appFeeCents: 0 },
       // One payment per (order, attempt): a double tap, or a retry after
       // a lost answer, carries the same attempt id with a fresh token and
       // is refused by Square as a key reuse (409 below). Cash is keyed on
@@ -387,7 +417,7 @@ async function recordOnce(id: string, pmt: OrderPayment): Promise<"wrote" | "kno
  * settled order in the list is refused by name, so nobody pays for one
  * that does not need it.
  */
-async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "check", sourceId: string | undefined, attempt: string, amountCents?: number, checkNumber = "") {
+async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "check", sourceId: string | undefined, attempt: string, amountCents?: number, checkNumber = "", wantsFee = false, shownFeeCents: number | null = null) {
   const store = getStore();
   const orders = await Promise.all(ids.map((x) => store.getOrder(x)));
   // Each order's ticket as it will stand once charged (the sheet fee
@@ -485,6 +515,15 @@ async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "che
 
   const cfg = await resolveSquare();
   if (!cfg) return NextResponse.json({ error: "Square is not connected, so no payment can be taken here yet." }, { status: 503 });
+  // The card service fee on the whole charge (the route's own figure,
+  // checked against what the pane showed), then each order's share of it,
+  // so every order's record is its own money plus its own part of the fee
+  // and the shares add up to the one fee line Square was told.
+  const feeCents = wantsFee ? cardFeeCentsOn(totalCents) : 0;
+  const refused = feeRefusal(wantsFee, shownFeeCents, feeCents);
+  if (refused) return refused;
+  const shares = cardFeeShares(funded.map((x) => x.amountCents), feeCents);
+  const feeOf = new Map(funded.map((x, i) => [x.o.id, shares[i]]));
   let charged: Awaited<ReturnType<typeof chargeBoardOrder>>;
   try {
     charged = await chargeBoardOrder(cfg, {
@@ -496,7 +535,7 @@ async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "che
       lines: parts.flatMap((x) => x.lines.map((l) => ({ name: l.name, qty: l.qty, each: l.each }))),
       method,
       sourceId,
-      cardFee: { name: "", cents: 0, appFeeCents: 0 },
+      cardFee: { name: cardFeeLineName(), cents: feeCents, appFeeCents: 0 },
       idempotencyKey: `${ids.slice().sort().join("+")}:${method === "card" ? attempt || sourceId : `cash:${parts.reduce((s, x) => s + collectedCents(x.o), 0)}${parts.some((x) => (x.o.reversedPayments ?? []).length) ? `:${parts.reduce((s, x) => s + (x.o.reversedPayments ?? []).length, 0)}` : ""}`}`,
     });
   } catch (err) {
@@ -513,7 +552,7 @@ async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "che
   let boardMissed = false;
   for (let attemptNo = 1; attemptNo <= 3; attemptNo++) {
     try {
-      await record((x) => ({ at, method, squarePaymentId: charged.paymentId, totalCents: x.amountCents, feeCents: 0 }));
+      await record((x) => ({ at, method, squarePaymentId: charged.paymentId, totalCents: x.amountCents + (feeOf.get(x.o.id) ?? 0), feeCents: feeOf.get(x.o.id) ?? 0 }));
       boardMissed = false;
       break;
     } catch (err) {
