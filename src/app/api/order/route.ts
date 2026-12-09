@@ -60,6 +60,29 @@ export async function POST(req: Request) {
   // checked, never trusted for anything but the idempotency key.
   const attempt = typeof card?.attempt === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(card.attempt) ? card.attempt : "";
 
+  /*
+    THE DELIVERY FIGURE THE CUSTOMER SAW IS THE ONE THE ORDER CARRIES
+    (2026-12, with delivery by the mile). priceOrder worked the price out;
+    the cart sent the figure it was showing. If the two differ (the
+    address changed after the cart priced it, or the map lookup answered
+    differently this time) nothing is sent and nothing is charged, and the
+    answer carries the right price so the cart can show it and ask again.
+    Checked here, before either road, so an order paid on the call is held
+    to the same rule as one paid by card.
+  */
+  const d = priced.order.delivery;
+  const shown = priced.order.shownDeliveryCents;
+  if (priced.order.fulfillment === "delivery" && d && shown !== undefined && shown !== Math.round(d.fee * 100)) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: `Delivery to this address is $${d.fee.toFixed(2)}${d.by === "mile" ? ` (${milesWords(d.miles)} from our shop)` : ""}, so ${sourceId ? "nothing was charged" : "the order was not sent"}. The total is updated; check it, then ${sourceId ? "pay" : "send it"} again.`,
+        delivery: { by: d.by, feeCents: Math.round(d.fee * 100), ...(d.by === "mile" ? { miles: d.miles } : {}) },
+      },
+      { status: 400 },
+    );
+  }
+
   if (sourceId) return paidFlow(priced.order, sourceId, attempt);
   // ONLINE ORDERS ARE PAID ONLINE (Kevin, 2026-10-13): while cards are
   // on, by the same test the cart's config uses, an unpaid order is
@@ -85,7 +108,6 @@ export async function POST(req: Request) {
       // so the customer's emailed figure is the one the board charges. A
       // sheet-priced one is left as it always was: the pay route adds the
       // sheet fee when the card is taken.
-      const d = priced.order.delivery;
       if (d?.by === "mile") {
         wr.lines = [...wr.lines, { slug: null, name: deliveryLabel(priced.order.zip, d), qty: 1, each: d.fee }];
         wr.subtotal = Math.round((wr.subtotal + d.fee) * 100) / 100;
@@ -114,14 +136,8 @@ async function paidFlow(order: PricedOrder, sourceId: string, attempt: string) {
     per-zip fee sheet and minimums, which dissolved the reason this was
     pickup-only (an unpriceable delivery meant an unchargeable total).
     One gate remains here: a zip off her sheet cannot be priced. The
-    minimum is checked once, in priceOrder, for every order shape.
-
-    THE DELIVERY FIGURE SHE SAW IS THE ONE SHE PAYS (2026-12, with
-    delivery by the mile). priceOrder worked the price out; the cart sent
-    the figure it was showing. If the two differ (the address changed
-    after the cart priced it, or the map lookup answered differently this
-    time) nothing is charged, and the answer carries the right price so
-    the cart can show it and ask again.
+    minimum is checked once, in priceOrder, for every order shape, and
+    the delivery figure the cart showed was checked in POST above.
   */
   let deliveryFee = 0;
   if (order.fulfillment === "delivery") {
@@ -129,17 +145,6 @@ async function paidFlow(order: PricedOrder, sourceId: string, attempt: string) {
     if (!d) {
       return NextResponse.json(
         { ok: false, error: `We don't deliver to ${order.zip} through the website, so the card was not charged. Give us a call at ${site.phone} and let's see what we can do, or choose pickup.` },
-        { status: 400 },
-      );
-    }
-    const feeCents = Math.round(d.fee * 100);
-    if (order.shownDeliveryCents !== undefined && order.shownDeliveryCents !== feeCents) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: `Delivery to this address is $${d.fee.toFixed(2)}${d.by === "mile" ? ` (${milesWords(d.miles)} from our shop)` : ""}, so nothing was charged. The total is updated; check it, then pay again.`,
-          delivery: { by: d.by, feeCents, ...(d.by === "mile" ? { miles: d.miles } : {}) },
-        },
         { status: 400 },
       );
     }

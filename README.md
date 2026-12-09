@@ -404,9 +404,10 @@ this" because a lookup failed.
 **Nobody pays a delivery figure they were not shown.** The cart asks
 `/api/delivery/quote` once the street, town and zip are in, shows the figure, and
 sends it with the order (`shownDeliveryCents`). The order route prices the delivery
-again and, if its figure differs, charges nothing and answers with the right price
-for the cart to show. A cart page opened before the switch went on sends no figure
-and is charged the sheet price it is showing.
+again and, if its figure differs, sends nothing, charges nothing and answers with
+the right price for the cart to show, whether the order is paid by card or on the
+confirming call. A cart page opened before the switch went on sends no figure and is
+charged the sheet price it is showing.
 
 **The board.** The phone-order form asks the same question and fills the fee box
 with the by-the-mile price; whoever is on the phone can still type over it (Katy,
