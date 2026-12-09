@@ -5,6 +5,7 @@ import type { Product } from "@/lib/catalog";
 import { useProducts } from "@/components/CatalogContext";
 import { occasions } from "@/lib/occasions";
 import { deliveryFeeFor, deliveryMinimumFor, site } from "@/lib/site";
+import { byMileOn, isMileLine, milesWords } from "@/lib/delivery-miles";
 import { INITIALS_ERROR, InitialsInput, field, isInitials, labelText, money, phoneKey, radio, textButton, todayISO, MemoryWarning, PinGate, RemoveDuplicate } from "@/components/workroom/ui";
 import { balanceCents, clock12, collectedCents, grossPaidCents, HISTORY_DAYS, isDeliveryLine, isTaxLine, normalizeVariety, owedNowCents, paidByHandOnly, paidInParts, payWord, printPaperFor, refundableCents, refundedCents, squareMoney, taxFor, waitingToPrint, zipFeeCentsToAppend, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
 import PayControls, { ApplyCredit, CashTendered, ReversedNote, TakeBack, changeFor } from "@/components/workroom/PayControls";
@@ -1402,7 +1403,9 @@ function FeeAdjust({ o, onFee }: { o: Order; onFee: (id: string, fee: number) =>
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const note = line
-    ? sheet === undefined
+    ? isMileLine(line.name)
+      ? "by the mile"
+      : sheet === undefined
       ? "set by hand"
       : line.each === sheet
         ? "from the zip list"
@@ -2031,6 +2034,11 @@ type Stop = {
       zip sheet. Derived, not an effect: a typed fee survives retyping a zip
       to fix a digit, and a never-touched field tracks the zip as it changes. */
   feeOverride: string | null;
+  /** DELIVERY BY THE MILE (2026-12): what the server said one exact
+      address costs (key is that address; a changed street makes it stale).
+      fee and miles are null when the address was not found on the map,
+      and the zip list prices it. Null until asked. */
+  mile: { key: string; fee: number | null; miles: number | null } | null;
   date: string;
   neededBy: string;
   occasion: string;
@@ -2038,6 +2046,9 @@ type Stop = {
   notes: string;
   lines: DraftLine[];
 };
+/** The address a by-the-mile price belongs to. */
+const stopAddrKey = (s: { street: string; town: string; zip: string }): string =>
+  `${s.street.trim().replace(/\s+/g, " ").toLowerCase()}|${s.town.trim().replace(/\s+/g, " ").toLowerCase()}|${s.zip.trim()}`;
 let stopSeq = 0;
 const blankStop = (from: Partial<Stop> = {}): Stop => ({
   key: ++stopSeq,
@@ -2049,6 +2060,7 @@ const blankStop = (from: Partial<Stop> = {}): Stop => ({
   town: "",
   zip: "",
   feeOverride: null,
+  mile: null,
   date: todayISO(),
   neededBy: "",
   occasion: "",
@@ -2143,7 +2155,11 @@ function stopMath(s: Stop, library: StemPrice[], products: Product[], taxExempt:
   // until every piece can be priced.
   const anyUnpriced = s.lines.some((l) => l.byStems && canBuild(l) && builtPriceIn(library, l).unpriced.length > 0);
   const sheetFee = deliveryFeeFor(s.zip.trim());
-  const deliveryFee = s.feeOverride ?? (sheetFee !== undefined ? String(sheetFee) : "");
+  // By the mile: the price the server gave for this exact address fills
+  // the fee box in place of the zip list's, until someone types over it.
+  const mile = s.mile && s.mile.key === stopAddrKey(s) ? s.mile : null;
+  const autoFee = mile && mile.fee !== null ? mile.fee : sheetFee;
+  const deliveryFee = s.feeOverride ?? (autoFee !== undefined ? String(autoFee) : "");
   const feeTyped = delivering && deliveryFee.trim() !== "" && Number.isFinite(Number(deliveryFee));
   const fee = feeTyped ? Number(deliveryFee) : 0;
   // Any delivery zip, on the sheet or off it (a typed fee for an off-list
@@ -2152,7 +2168,7 @@ function stopMath(s: Stop, library: StemPrice[], products: Product[], taxExempt:
   const underMinimum = minimum > 0 && !anyUnpriced && items > 0 && items < minimum;
   const tax = taxFor(s.lines.map((l) => ({ name: l.custom.trim() || "item", qty: l.qty, each: lineEachIn(library, products, l, lock) })), taxExempt);
   const total = Math.round((items + fee + tax) * 100) / 100;
-  return { delivering, items, anyUnpriced, sheetFee, deliveryFee, feeTyped, fee, minimum, underMinimum, tax, total };
+  return { delivering, items, anyUnpriced, sheetFee, mile, deliveryFee, feeTyped, fee, minimum, underMinimum, tax, total };
 }
 
 /** What the route reads for one order: the form's stop in the body's words. */
@@ -2177,6 +2193,10 @@ function stopPayload(s: Stop, library: StemPrice[], products: Product[]) {
     // The fee as shown, sheet or typed (Katy, 2026-10-06). Blank means
     // "none typed and the zip is off the list": the route adds no line.
     deliveryFee: m.feeTyped ? m.fee : undefined,
+    // The miles ride along only while the fee is still the by-the-mile
+    // one, so the ticket line can say "12.4 miles"; a typed-over fee is
+    // just a fee.
+    deliveryMiles: m.feeTyped && m.mile && m.mile.miles !== null && m.mile.fee === m.fee ? m.mile.miles : undefined,
     lines: s.lines
       .filter(lineStarted)
       .map((l) => {
@@ -2259,6 +2279,38 @@ function StopFields({
       address. Only what the human typed drives it, and a pick closes it. */
   const [typedCompany, setTypedCompany] = useState(false);
   const [filePlaceHits, setFilePlaceHits] = useState<FileContact[]>([]);
+  /* BY THE MILE: once the street, town and zip are in (and have stopped
+     changing for a moment), ask what this address costs and keep the
+     answer on the order being written. One ask per address. The fee box
+     then shows that price, and whoever is on the phone can still type
+     over it (Katy, 2026-10-06: the person quoting can change the fee). */
+  const mileKey = stopAddrKey(s);
+  const wantsMile = byMileOn() && m.delivering && m.sheetFee !== undefined && s.street.trim().length >= 3 && s.town.trim().length >= 2 && !(s.mile && s.mile.key === mileKey);
+  useEffect(() => {
+    if (!wantsMile) return;
+    let dead = false;
+    const t = setTimeout(() => {
+      fetch("/api/delivery/quote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ street: s.street, town: s.town, zip: s.zip.trim() }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (dead || !d?.ok) return;
+          const found = d.by === "mile" && typeof d.miles === "number" && typeof d.feeCents === "number";
+          patch({ mile: { key: mileKey, fee: found ? d.feeCents / 100 : null, miles: found ? d.miles : null } });
+        })
+        .catch(() => {});
+    }, 900);
+    return () => {
+      dead = true;
+      clearTimeout(t);
+    };
+    // patch and the address fields are read as they were when the timer
+    // was set; mileKey changes whenever any of them does.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantsMile, mileKey]);
   const placeQ = typedCompany ? s.company.trim() : "";
   useEffect(() => {
     let dead = false;
@@ -2562,7 +2614,13 @@ function StopFields({
             style={field}
           />
           <span className="muted" style={{ fontSize: 13, display: "block", marginTop: 4 }}>
-            {m.sheetFee !== undefined
+            {m.mile && m.mile.fee !== null && m.mile.miles !== null
+              ? Number(m.deliveryFee) === m.mile.fee
+                ? `By the mile: ${milesWords(m.mile.miles)} from the shop. Change it if this one is different.`
+                : `By the mile it is ${money(m.mile.fee)} (${milesWords(m.mile.miles)}); this order charges what you typed.`
+              : m.mile && m.sheetFee !== undefined && Number(m.deliveryFee) === m.sheetFee
+                ? `That address was not found on the map, so this is the zip list's price for ${s.zip.trim()}. Change it if this one is different.`
+              : m.sheetFee !== undefined
               ? Number(m.deliveryFee) === m.sheetFee
                 ? `From the zip list for ${s.zip.trim()}. Change it if this one is different.`
                 : `The list says ${money(m.sheetFee)} for ${s.zip.trim()}; this order charges what you typed.`

@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { priceOrder, sendOrder, type PaidOnline, type PricedOrder } from "@/lib/intake";
-import { deliveryFeeFor, site } from "@/lib/site";
+import { site } from "@/lib/site";
+import { deliveryLabel, milesWords } from "@/lib/delivery-miles";
 import { cardsEnabled } from "@/lib/square/cards";
 import { chargeBoardOrder, isIdempotencyReuse, isPaymentUnsure, webFeeCents } from "@/lib/square/payments";
 import { getStore, newId, type OrderPayment, type SquareSale, type WorkroomOrder } from "@/lib/workroom/store";
-import { taxLineName, deliveryLineName } from "@/lib/workroom/derive";
+import { taxLineName } from "@/lib/workroom/derive";
 
 /**
  * POST /api/order. The only route on the site with a side effect.
@@ -79,7 +80,17 @@ export async function POST(req: Request) {
       is the order; a board miss is a log line, never a failed checkout.
     */
     try {
-      await getStore().createOrder(toWorkroomOrder(priced.order, newId("wr"), "new", null));
+      const wr = toWorkroomOrder(priced.order, newId("wr"), "new", null);
+      // A delivery priced by the miles carries its line from the start,
+      // so the customer's emailed figure is the one the board charges. A
+      // sheet-priced one is left as it always was: the pay route adds the
+      // sheet fee when the card is taken.
+      const d = priced.order.delivery;
+      if (d?.by === "mile") {
+        wr.lines = [...wr.lines, { slug: null, name: deliveryLabel(priced.order.zip, d), qty: 1, each: d.fee }];
+        wr.subtotal = Math.round((wr.subtotal + d.fee) * 100) / 100;
+      }
+      await getStore().createOrder(wr);
     } catch (err) {
       console.error(`[devine] order ${priced.order.number} not written to the board:`, err);
     }
@@ -104,24 +115,42 @@ async function paidFlow(order: PricedOrder, sourceId: string, attempt: string) {
     pickup-only (an unpriceable delivery meant an unchargeable total).
     One gate remains here: a zip off her sheet cannot be priced. The
     minimum is checked once, in priceOrder, for every order shape.
+
+    THE DELIVERY FIGURE SHE SAW IS THE ONE SHE PAYS (2026-12, with
+    delivery by the mile). priceOrder worked the price out; the cart sent
+    the figure it was showing. If the two differ (the address changed
+    after the cart priced it, or the map lookup answered differently this
+    time) nothing is charged, and the answer carries the right price so
+    the cart can show it and ask again.
   */
   let deliveryFee = 0;
   if (order.fulfillment === "delivery") {
-    const fee = deliveryFeeFor(order.zip);
-    if (fee === undefined) {
+    const d = order.delivery;
+    if (!d) {
       return NextResponse.json(
         { ok: false, error: `We don't deliver to ${order.zip} through the website, so the card was not charged. Give us a call at ${site.phone} and let's see what we can do, or choose pickup.` },
         { status: 400 },
       );
     }
-    deliveryFee = fee;
+    const feeCents = Math.round(d.fee * 100);
+    if (order.shownDeliveryCents !== undefined && order.shownDeliveryCents !== feeCents) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Delivery to this address is $${d.fee.toFixed(2)}${d.by === "mile" ? ` (${milesWords(d.miles)} from our shop)` : ""}, so nothing was charged. The total is updated; check it, then pay again.`,
+          delivery: { by: d.by, feeCents, ...(d.by === "mile" ? { miles: d.miles } : {}) },
+        },
+        { status: 400 },
+      );
+    }
+    deliveryFee = d.fee;
   }
 
   const id = newId("wr");
   const chargeLines = [
     ...order.lines.map((l) => ({ name: l.name, qty: l.qty, each: l.each })),
     ...(order.tax > 0 ? [{ name: taxLineName, qty: 1, each: order.tax }] : []),
-    ...(deliveryFee > 0 ? [{ name: deliveryLineName(order.zip), qty: 1, each: deliveryFee }] : []),
+    ...(deliveryFee > 0 ? [{ name: deliveryLabel(order.zip, order.delivery), qty: 1, each: deliveryFee }] : []),
   ];
   /* The website's fee line is the 99 cent platform fee alone since the
      2026-10-06 meeting (the shop's 3% card fee is retired; see site.ts).
@@ -199,7 +228,7 @@ async function paidFlow(order: PricedOrder, sourceId: string, attempt: string) {
     // its Subtotal agree with what the card was charged.
     const wr = toWorkroomOrder(order, id, "confirmed", payment);
     if (deliveryFee > 0) {
-      wr.lines = [...wr.lines, { slug: null, name: deliveryLineName(order.zip), qty: 1, each: deliveryFee }];
+      wr.lines = [...wr.lines, { slug: null, name: deliveryLabel(order.zip, order.delivery), qty: 1, each: deliveryFee }];
       wr.subtotal = Math.round((wr.subtotal + deliveryFee) * 100) / 100;
     }
     await getStore().createOrder(wr);
