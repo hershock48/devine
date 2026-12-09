@@ -317,7 +317,7 @@ export default function CartView() {
           : !mileMode
             ? <>Delivery to {zipTrim}: {money(deliveryFee)}.</>
             : liveQuote
-              ? <>Delivery{liveQuote.by === "mile" && liveQuote.miles !== undefined ? `, ${milesWords(liveQuote.miles)} from our shop` : ` to ${zipTrim}`}: {money(deliveryFee)}.</>
+              ? <>Delivery to this address is {money(deliveryFee)}{liveQuote.by === "mile" && liveQuote.miles !== undefined ? ` (${milesWords(liveQuote.miles)} from our shop)` : ""}.</>
               : <>Delivery to {zipTrim} is {mileRuleWords()}{leastFeeWords() ? ` (${leastFeeWords()})` : ""}. You&rsquo;ll see the exact price at checkout, once the address is in.</>}
       </p>
     </div>

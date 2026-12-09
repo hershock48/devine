@@ -2616,7 +2616,7 @@ function StopFields({
           <span className="muted" style={{ fontSize: 13, display: "block", marginTop: 4 }}>
             {m.mile && m.mile.fee !== null && m.mile.miles !== null
               ? Number(m.deliveryFee) === m.mile.fee
-                ? `By the mile: ${milesWords(m.mile.miles)} from the shop. Change it if this one is different.`
+                ? `Priced by the mile, ${milesWords(m.mile.miles)} from the shop. Change it if this one is different.`
                 : `By the mile it is ${money(m.mile.fee)} (${milesWords(m.mile.miles)}); this order charges what you typed.`
               : m.mile && m.sheetFee !== undefined && Number(m.deliveryFee) === m.sheetFee
                 ? `That address was not found on the map, so this is the zip list's price for ${s.zip.trim()}. Change it if this one is different.`
