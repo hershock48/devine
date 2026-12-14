@@ -16,6 +16,7 @@ import {
   isSetupLine,
   isoDate,
   isTaxLine,
+  isFoodLine,
   isUntaxedLine,
   owedNowCents,
   payWord,
@@ -259,7 +260,7 @@ function compute(orders: Order[], sales: Sale[], w: Window, maps: { bySlug: Map<
      theirs. Items are the taxable lines (not delivery, not the tax line);
      exempt and third-party orders are listed apart. */
   const taxOn = (set: Order[]) => {
-    let taxable = 0, tax = 0, exempt = 0, third = 0, delivery = 0, setup = 0;
+    let taxable = 0, tax = 0, exempt = 0, third = 0, delivery = 0, setup = 0, food = 0;
     for (const o of set) {
       if (o.status === "canceled") continue;
       const items = o.lines.filter((l) => !isUntaxedLine(l)).reduce((s, l) => s + Math.round(l.each * l.qty * 100), 0);
@@ -267,6 +268,9 @@ function compute(orders: Order[], sales: Sale[], w: Window, maps: { bySlug: Map<
       // Setup and installation (weddings, services): not taxed, and its
       // own row, so gross sales is every dollar on the tickets before tax.
       setup += o.lines.filter(isSetupLine).reduce((s, l) => s + Math.round(l.each * l.qty * 100), 0);
+      // Food (teas, chocolates, a marked custom line): Michigan does not
+      // tax it, so it is its own row, outside taxable sales.
+      food += o.lines.filter(isFoodLine).reduce((s, l) => s + Math.round(l.each * l.qty * 100), 0);
       if (o.taxExempt) exempt += items;
       else if (o.thirdParty) third += items;
       else {
@@ -274,7 +278,7 @@ function compute(orders: Order[], sales: Sale[], w: Window, maps: { bySlug: Map<
         tax += o.lines.filter(isTaxLine).reduce((s, l) => s + Math.round(l.each * l.qty * 100), 0);
       }
     }
-    return { taxable, tax, exempt, third, delivery, setup, count: set.filter((o) => o.status !== "canceled").length };
+    return { taxable, tax, exempt, third, delivery, setup, food, count: set.filter((o) => o.status !== "canceled").length };
   };
   const paidIn = live.filter((o) => o.payment && inWin(o.payment.at, w));
   const taxPaid = taxOn(paidIn);
@@ -673,6 +677,7 @@ function SheetView({ view, win, s, day, prev }: { view: View; win: Window; s: Sh
     [`Sales tax collected (${Math.round(site.taxRate * 100)}%)`, c$(t.tax)],
     ["Tax-exempt sales (items)", c$(t.exempt), "schools, churches, certificate holders"],
     ["Third-party sales (items)", c$(t.third), "Tribute and the like bill the tax themselves"],
+    ["Food, not taxed (teas, chocolates)", c$(t.food)],
     ["Delivery charges (not taxed)", c$(t.delivery)],
     ...(t.setup > 0 ? ([["Setup and installation (not taxed)", c$(t.setup)]] as [string, string][]) : []),
   ];

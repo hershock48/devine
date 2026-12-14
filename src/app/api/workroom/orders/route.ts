@@ -155,7 +155,10 @@ async function parseBody(p: Record<string, unknown>, cache: PriceCache = { stemP
     } else {
       const name = str(raw.name, 120) || (built ? "Custom arrangement" : "");
       const each = built ? built.each : Math.max(0, Math.round((Number(raw.each) || 0) * 100) / 100);
-      if (name) lines.push(built ? { slug: null, name, qty, each, parts: built.parts } : { slug: null, name, qty, each });
+      // Food (a candy bar, a tin of tea not in the catalog): untaxed, and
+      // the mark rides on the line so every reading of it agrees.
+      const food = raw.food === true ? { food: true as const } : {};
+      if (name) lines.push(built ? { slug: null, name, qty, each, parts: built.parts, ...food } : { slug: null, name, qty, each, ...food });
     }
   }
   const name = str(p.name, 120);
@@ -308,7 +311,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "A quick sale needs at least one item (pick a product or type a custom one with a price)." }, { status: 400 });
   }
   const p: Record<string, unknown> = quick
-    ? { lines: raw.lines, taxExempt: raw.taxExempt, takenBy: raw.takenBy, name: "Walk-in", fulfillment: "pickup", date: site.todayISO() }
+    ? { lines: raw.lines, taxExempt: raw.taxExempt, takenBy: raw.takenBy, email: raw.email, name: "Walk-in", fulfillment: "pickup", date: site.todayISO() }
     : raw;
   const stops: Record<string, unknown>[] = Array.isArray(p.deliveries)
     ? p.deliveries.map((d) => (d && typeof d === "object" ? (d as Record<string, unknown>) : {}))
@@ -465,7 +468,9 @@ export async function PUT(req: Request) {
   // A quick sale stays one only while it is still anonymous: give the
   // walk-in a name, a phone, an email, or make it a delivery, and it is
   // an ordinary order again (printable, suggestible, groupable).
-  const stillQuick = existing.quick && parsed.fields.name === "Walk-in" && !parsed.fields.phone && !parsed.fields.email && parsed.fields.fulfillment === "pickup";
+  // An email alone (for the receipt, Katy 2026-12-14) keeps a walk-in a
+  // walk-in; a name, a phone or a delivery makes it an order.
+  const stillQuick = existing.quick && parsed.fields.name === "Walk-in" && !parsed.fields.phone && parsed.fields.fulfillment === "pickup";
   const order: WorkroomOrder = { ...existing, ...parsed.fields, status, quick: stillQuick ? true : undefined };
   await getStore().replaceOrder(order);
   if (existing.status === "hold" && status === "confirmed" && order.email) await sendWorkroomReceipt(order);

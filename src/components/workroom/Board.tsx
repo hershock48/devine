@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { Product } from "@/lib/catalog";
+import { foodSlugs, type Product } from "@/lib/catalog";
 import { useProducts } from "@/components/CatalogContext";
 import { occasions } from "@/lib/occasions";
 import { deliveryFeeFor, deliveryMinimumFor, site } from "@/lib/site";
@@ -34,7 +34,7 @@ import { anyReceiptMissed, receiptWord, receiptsWord, type ReceiptLike } from "@
  * accident; the order history already knows.
  */
 
-type Line = { slug: string | null; name: string; qty: number; each: number; parts?: { variety: string; stems: number }[] };
+type Line = { slug: string | null; name: string; qty: number; each: number; parts?: { variety: string; stems: number }[]; food?: boolean };
 type Order = {
   id: string;
   number: string;
@@ -1978,10 +1978,10 @@ function OrderCard({
 type DraftPart = { variety: string; stems: string };
 /** `uid` is the row's identity for React (a Remove in the middle of the
     list must not hand row 3's input to row 2's data); it is never sent. */
-type DraftLine = { uid: number; slug: string; custom: string; each: string; qty: number; byStems: boolean; parts: DraftPart[] };
+type DraftLine = { uid: number; slug: string; custom: string; each: string; qty: number; byStems: boolean; parts: DraftPart[]; food: boolean };
 let lineUid = 0;
 const newUid = () => ++lineUid;
-const blankLine = (): DraftLine => ({ uid: newUid(), slug: "", custom: "", each: "", qty: 1, byStems: false, parts: [{ variety: "", stems: "" }] });
+const blankLine = (): DraftLine => ({ uid: newUid(), slug: "", custom: "", each: "", qty: 1, byStems: false, parts: [{ variety: "", stems: "" }], food: false });
 /** The named items sold at a price typed on the spot (ItemsEditor). */
 const OPEN_PRICE_ITEMS = ["Designer's Choice", "Green Plant", "Casket Spray", "Standing Spray"];
 /** The lines that can be built by stems: her Designer's Choice three and
@@ -2001,6 +2001,7 @@ const fromLines = (o: Order): DraftLine[] => {
     qty: l.qty,
     byStems: !!(l.parts && l.parts.length),
     uid: newUid(),
+    food: l.food === true,
     parts: l.parts && l.parts.length ? l.parts.map((pt) => ({ variety: pt.variety, stems: String(pt.stems) })) : [{ variety: "", stems: "" }],
   }));
 };
@@ -2094,7 +2095,7 @@ const carryOver = (last: Stop): Partial<Stop> => ({
 const lineStarted = (l: DraftLine) => !!(l.slug || l.custom.trim() || (l.byStems && l.parts.some((pt) => pt.variety.trim() && Number(pt.stems) > 0)));
 /** Anything at all typed or ticked on the row (a price with no name, a
     flower with no count): what the Remove button is for. */
-const lineTouched = (l: DraftLine) => lineStarted(l) || l.each.trim() !== "" || l.qty !== 1 || l.byStems || l.parts.some((pt) => pt.variety.trim() || pt.stems.trim());
+const lineTouched = (l: DraftLine) => lineStarted(l) || l.each.trim() !== "" || l.qty !== 1 || l.byStems || l.food || l.parts.some((pt) => pt.variety.trim() || pt.stems.trim());
 /** Anything typed into it that deserves an "are you sure" before Remove. */
 const stopHasWork = (s: Stop) =>
   !!(
@@ -2150,7 +2151,7 @@ function stopMath(s: Stop, library: StemPrice[], products: Product[], taxExempt:
   // zip is still a delivery, and the website would have refused it too).
   const minimum = delivering && s.zip.trim().length >= 5 ? deliveryMinimumFor(s.zip.trim()) : 0;
   const underMinimum = minimum > 0 && !anyUnpriced && items > 0 && items < minimum;
-  const tax = taxFor(s.lines.map((l) => ({ name: l.custom.trim() || "item", qty: l.qty, each: lineEachIn(library, products, l, lock) })), taxExempt);
+  const tax = taxFor(s.lines.map((l) => ({ name: l.custom.trim() || "item", qty: l.qty, each: lineEachIn(library, products, l, lock), slug: l.slug || null, food: l.food })), taxExempt);
   const total = Math.round((items + fee + tax) * 100) / 100;
   return { delivering, items, anyUnpriced, sheetFee, deliveryFee, feeTyped, fee, minimum, underMinimum, tax, total };
 }
@@ -2186,7 +2187,8 @@ function stopPayload(s: Stop, library: StemPrice[], products: Product[]) {
           l.byStems && canBuild(l)
             ? l.parts.filter((pt) => pt.variety.trim() && Number(pt.stems) > 0).map((pt) => ({ variety: pt.variety.trim(), stems: Number(pt.stems) }))
             : undefined;
-        return l.slug ? { slug: l.slug, qty: l.qty, parts } : { name: l.custom.trim(), each: parts ? 0 : Number(l.each) || 0, qty: l.qty, parts };
+        // Food (Katy, 2026-12-14): untaxed; the route keeps the mark on the line.
+        return l.slug ? { slug: l.slug, qty: l.qty, parts } : { name: l.custom.trim(), each: parts ? 0 : Number(l.each) || 0, qty: l.qty, parts, food: l.food || undefined };
       }),
   };
 }
@@ -2367,7 +2369,7 @@ function StopFields({
       )}
       {delivering && (
         <label>
-          <span style={labelText}>Recipient&rsquo;s phone (optional, for the driver)</span>
+          <span style={labelText}>Recipient&rsquo;s phone <span className="muted" style={{ fontWeight: 400 }}>(for the driver; a delivery needs it)</span></span>
           <input value={s.recipientPhone} onChange={(e) => patch({ recipientPhone: e.target.value })} type="tel" inputMode="tel" autoComplete="off" style={field} />
         </label>
       )}
@@ -2751,6 +2753,7 @@ function ItemsEditor({
               {l.slug ? (
                 <span style={{ alignSelf: "center", fontSize: 14.5, flex: "1 1 auto" }} className="muted">
                   {built ? `${money(built.each)} each, by stems` : `${p ? money(lockedEach ?? p.price) : ""} each${p && lockedEach !== undefined && lockedEach !== p.price ? ", the price it was written up at" : ""}`}
+                  {foodSlugs.has(l.slug) ? " · food, no tax" : ""}
                 </span>
               ) : (
                 <input
@@ -2776,6 +2779,18 @@ function ItemsEditor({
                 <span style={{ alignSelf: "center", fontSize: 14.5, flex: "0 1 auto" }} className="muted">
                   {money(built.each)} each, by stems
                 </span>
+              )}
+              {!l.slug && (
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13.5, color: "var(--muted)", alignSelf: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={l.food}
+                    onChange={(e) => setLine(i, { food: e.target.checked })}
+                    aria-label={aria(`Item ${i + 1} is food, no sales tax`)}
+                    style={{ width: 16, height: 16, accentColor: "var(--green)" }}
+                  />
+                  Food, no tax
+                </label>
               )}
               <input
                 aria-label={aria(`Item ${i + 1} quantity`)}
@@ -2940,6 +2955,11 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
   const [done, setDone] = useState("");
   /** Cash given (CashTendered): the change is said in the Done line. */
   const [tendered, setTendered] = useState("");
+  /** An email for the receipt (Katy, 2026-12-14: "text/email receipt for
+      quick sale"). Optional; the sale stays a walk-in. The receipt goes
+      the moment the payment lands, the same way as any paid order. A text
+      would need an SMS service the shop does not have. */
+  const [email, setEmail] = useState("");
 
   // The write-up's own arithmetic (stopMath), on a pickup stop with no
   // fee: items at the rule the route applies, tax on them unless exempt.
@@ -2959,6 +2979,7 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
     setTaxExempt(false);
     setPlaced(null);
     setTendered("");
+    setEmail("");
     setError("");
   }
   /** PayControls answered: paid whole, paid in part, or charged while the
@@ -3038,7 +3059,7 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
       const r = await fetch("/api/workroom/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ quick: true, lines: payload, taxExempt, takenBy: takenBy.trim().toUpperCase() }),
+        body: JSON.stringify({ quick: true, lines: payload, taxExempt, takenBy: takenBy.trim().toUpperCase(), email: email.trim() }),
       });
       const d = (await r.json().catch(() => null)) as { error?: string; order?: { id: string; number: string; subtotal: number } } | null;
       if (r.ok && !d) {
@@ -3148,6 +3169,10 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15 }}>
               Your initials
               <InitialsInput value={takenBy} onChange={setTakenBy} label="Rung up by, your initials" />
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15, flex: "1 1 260px" }}>
+              Email for a receipt
+              <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" inputMode="email" autoComplete="off" placeholder="optional" aria-label="Email for a receipt, optional" style={{ ...field, flex: "1 1 160px", width: "auto" }} />
             </label>
           </div>
           <p style={{ margin: 0, fontSize: 15 }}>
@@ -3336,6 +3361,13 @@ function PhoneOrderForm({
       const halfBuilt = stops[i].lines.find(
         (l) => l.byStems && canBuild(l) && (l.slug || l.custom.trim()) && !l.parts.some((pt) => pt.variety.trim() && Number(pt.stems) > 0),
       );
+      // A delivery needs the recipient's number (Katy, 2026-12-14): the
+      // driver calls it from the stub, and a card with none is a card
+      // that comes back.
+      if (stops[i].fulfillment === "delivery" && !stops[i].recipientPhone.trim()) {
+        setError(`${many ? `Order ${i + 1}: ` : ""}A delivery needs the recipient's phone number, for the driver.`);
+        return;
+      }
       if (halfBuilt) {
         setError(
           `${many ? `Order ${i + 1}: ` : ""}"${halfBuilt.custom.trim() || productBySlug(products, halfBuilt.slug)?.name || "An item"}" is marked by stems but has no flowers yet. Add a flower and a count, or untick Price it by stems.`,
