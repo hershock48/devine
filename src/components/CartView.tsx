@@ -718,9 +718,9 @@ export default function CartView() {
                       <label>
                         <span style={labelText}>
                           Recipient&rsquo;s phone{" "}
-                          <span className="muted" style={{ fontWeight: 400 }}>(optional, for the driver)</span>
+                          <span className="muted" style={{ fontWeight: 400 }}>(for the driver)</span>
                         </span>
-                        <input name="recipientPhone" value={recipientPhone} onChange={(e) => setRecipientPhone(e.target.value)} type="tel" inputMode="tel" autoComplete="off" style={field} />
+                        <input name="recipientPhone" value={recipientPhone} onChange={(e) => setRecipientPhone(e.target.value)} type="tel" inputMode="tel" autoComplete="off" required style={field} />
                       </label>
                       <label>
                         <span style={labelText}>Street address</span>
