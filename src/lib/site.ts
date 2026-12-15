@@ -119,15 +119,28 @@ export const site = {
   taxRate: 0.06,
 
   /*
-    NO CARD FEE, since the 2026-10-06 meeting: Katy is baking processing
-    into her prices, so the shop's own 3% card fee (cardFeePct, three
-    revisions between 09-04 and 09-09) is retired everywhere our code
-    charges a card: the board's Take-card pane and the online checkout.
-    The 99 cent platform fee on WEBSITE orders is a different thing - it is
-    Glazed Web's, in Exhibit A - and it stays (lib/square/payments.ts,
-    appFeeCents). Payments recorded before this date still carry their
-    feeCents, and the board shows those as history.
+    NO CARD FEE BY DEFAULT, since the 2026-10-06 meeting: Katy is baking
+    processing into her prices, so the shop's own 3% card fee on EVERY card
+    (cardFeePct, three revisions between 09-04 and 09-09) is retired
+    everywhere our code charges a card: the board's Take-card pane and the
+    online checkout. The 99 cent platform fee on WEBSITE orders is a
+    different thing - it is Glazed Web's, in Exhibit A - and it stays
+    (lib/square/payments.ts, appFeeCents). Payments recorded before that
+    date still carry their feeCents, and the board shows those as history.
   */
+  /**
+   * AN OPTIONAL CARD SERVICE FEE AT THE BOARD (Katy, 2026-12-09: "Can you
+   * add a place for us to be able to charge a cc service fee?"). A tick in
+   * the Take-card pane adds it to that one card charge; left unticked, the
+   * card is charged exactly the ticket, as since October. The shop keeps
+   * it. Never on cash, checks, by-hand marks or the website checkout.
+   * lib/card-fee.ts is the one copy of the arithmetic and the names.
+   *
+   * `pct` is OPEN: 3 is the rate she used in September and the most the
+   * card brands allow, and she has not said a number this time. `on: false`
+   * takes the tick off the pane.
+   */
+  cardServiceFee: { on: true as boolean, pct: 3 },
 
   delivery: {
     sameDay: "Same-day delivery whenever possible.",

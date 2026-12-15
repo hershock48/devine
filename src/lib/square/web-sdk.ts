@@ -37,7 +37,18 @@ export type VerificationDetails = {
 
 export type SquareCard = {
   attach: (sel: string | HTMLElement) => Promise<void>;
-  tokenize: (details?: VerificationDetails) => Promise<{ status: string; token?: string; errors?: { message?: string }[] }>;
+  tokenize: (details?: VerificationDetails) => Promise<{
+    status: string;
+    token?: string;
+    errors?: { message?: string }[];
+    /** What Square says about the card behind the token, when it says:
+        Square's migration guide shows cardType ("CREDIT", "DEBIT") and
+        prepaidType ("PREPAID", "NOT_PREPAID") here, and its reference page
+        does not list them, so both are read as maybe-there (2026-12-09).
+        The workroom pane uses them to keep the card service fee off a
+        debit or prepaid card. */
+    details?: { card?: { brand?: string; cardType?: string; prepaidType?: string } };
+  }>;
   destroy: () => Promise<void>;
 };
 

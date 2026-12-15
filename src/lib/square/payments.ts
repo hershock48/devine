@@ -120,8 +120,11 @@ export async function createCardPayment(cfg: ResolvedSquare, p: CardPayment) {
  * site.ts). What remains is the 99 cent platform fee on orders placed
  * through the WEBSITE (GLAZED WEB'S money, sent as app_fee_money), shown
  * online as the "Convenience fee" line. Board charges, card or cash, carry
- * nothing. The CALLER still states its fee via cardFee, so every payment
- * path says its fee story explicitly (the board passes cents 0); only
+ * nothing by default. FIFTH REVISION, 2026-12-09: the board's card pane has
+ * a tick for the shop's own card service fee on one charge (lib/card-fee.ts);
+ * ticked, the pay route passes it here as cardFee with appFeeCents 0, so it
+ * stays in her account. The CALLER still states its fee via cardFee, so
+ * every payment path says its fee story explicitly (cents 0 for none); only
  * appFeeCents inside it rides to the platform account.
  */
 
@@ -146,7 +149,7 @@ export async function chargeBoardOrder(
     sourceId?: string;
     /** Card only, per the fee rule above: the customer-paid fee line to
         add to the charge, computed and NAMED by the caller ("Convenience
-        fee" online, "Card fee (3%)" at the board), plus how many of those
+        fee" online, "Card service fee (3%)" at the board), plus how many of those
         cents belong to the platform account. Required, never defaulted,
         so every payment path states its fee story. Pass cents 0 to charge
         exactly the lines. */

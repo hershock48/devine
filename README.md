@@ -320,10 +320,35 @@ homepage hero, shop-3 the homepage band, shop-2 greening, shop-1 about.
   Orders canceled before 2026-10-12 have none and go back to confirmed.
 - **Quotes are archived, never deleted, from the list.** `archivedAt` hides a quote;
   the DELETE route still exists for the builder's own delete.
-- **There is no card fee** since 2026-10-06. Katy bakes processing into her prices.
-  The only fee left is the 99 cent platform fee on website orders, which is
-  Glazed's and in Exhibit A. Payments recorded before that date still carry their
-  `feeCents`, and the board shows those as history.
+- **No card fee unless someone ticks it.** The 3% on every card was retired
+  2026-10-06 (Katy bakes processing into her prices). Since 2026-12-09 the board's
+  Take-card pane has a tick, "Add the 3% card service fee", for the one charge in
+  front of it (Katy: "a place for us to be able to charge a cc service fee").
+  Unticked, a card is charged exactly the ticket. The fee is the shop's money and
+  stays in her Square account. The 99 cent platform fee on website orders is a
+  separate thing: Glazed's, in Exhibit A.
+  - One copy of the rate, the arithmetic and the line name: `src/lib/card-fee.ts`,
+    fed by `site.cardServiceFee` (`on`, `pct`). `on: false` takes the tick away.
+  - The fee is worked out on the amount that card is charged now, a part payment
+    or a group of orders included. On a group, each order's record carries its
+    share (`cardFeeShares`), and the shares add up to the one fee line Square got.
+  - It is never a line of the ticket. It rides the payment (`feeCents`, inside
+    `totalCents`), so the balance, the invoice and the statement are unchanged and
+    the receipt shows it as its own row under the Total.
+  - The pane sends the fee it showed (`shownFeeCents`); the pay route works out
+    its own and charges nothing when they differ.
+  - The webhook reads the fee off the Square order's line when it is the one to
+    write the payment, so an order never looks overpaid by the fee.
+  - **The card brands' rules** (read 2026-12-09): credit cards only, never debit
+    or prepaid; 3% at most and no more than the card costs to take; the customer
+    told before paying, and the fee as its own line on the receipt. The pane says
+    the first one under the tick, and stops a debit or prepaid card itself when
+    Square's card field reports the card's kind. Square's page:
+    https://squareup.com/help/us/en/article/8580-set-up-and-manage-credit-card-surcharges
+  - **Open with Katy:** the rate (3 is what she used in September and the most
+    allowed), and whether she has told Square and put up the counter sign the
+    rules ask for. The agreement page still says "cards keyed at the board ...
+    carry nothing"; that sentence wants Kevin's word before it changes.
 - **Env changes need a redeploy to reach the runtime.** Flipping `CHECKOUT_CARDS` or
   any Square variable in Vercel and then testing the live site has bitten three
   times. Redeploy, then test.
@@ -541,8 +566,10 @@ Confirmed from their own pages on 2026-08-20:
   50% non-refundable deposit. From her 2026WeddingQuotes sheet, 2026-09-02.
 - Funeral ranges: vases $75 to $250ish, easels and casket sprays $150 to $550, urn
   surrounds $125 to $350. From her texts, 2026-09-02.
-- No card fee on any order; she bakes processing into her prices. Meeting of
-  2026-10-06. The 99 cent website fee is ours and stays.
+- No card fee on any order by default; she bakes processing into her prices.
+  Meeting of 2026-10-06. The 99 cent website fee is ours and stays. On 2026-12-09
+  she asked for "a place for us to be able to charge a cc service fee": a tick in
+  the board's card pane, off unless ticked (see the card fee trap above).
 - No wire service. No Teleflora, FTD or BloomNet anywhere on their site, so there is
   nothing to license or strip. Checkout is native WooCommerce.
 - Incumbent vendor: Creative Web Designing, Inc. of Coldwater, credited in their footer.

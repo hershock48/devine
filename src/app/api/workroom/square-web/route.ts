@@ -23,7 +23,10 @@ export async function GET() {
       { status: 503 },
     );
   }
-  // No fee rides a board charge since 2026-10-06 (the shop's 3% card fee
+  // The pane works out the shop's optional card service fee itself
+  // (lib/card-fee.ts, 2026-12-09) and the pay route checks it, so nothing
+  // about it rides this answer.
+  // No fee rides a board charge by default since 2026-10-06 (the shop's 3% card fee
   // is retired, site.ts; the 99 cent platform fee is website-only).
   // feeCents stays in the answer for compatibility; the board ignores it.
   return NextResponse.json({ applicationId: appId, locationId: cfg.locationId, env: cfg.env, feeCents: appFeeCents() });
