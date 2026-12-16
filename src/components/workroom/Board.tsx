@@ -3363,8 +3363,10 @@ function PhoneOrderForm({
       );
       // A delivery needs the recipient's number (Katy, 2026-12-14): the
       // driver calls it from the stub, and a card with none is a card
-      // that comes back.
-      if (stops[i].fulfillment === "delivery" && !stops[i].recipientPhone.trim()) {
+      // that comes back. An order that never had one (the wedding and
+      // funeral pads deliver to a venue) can still be edited without it.
+      const neverHad = !!editing && editing.fulfillment === "delivery" && !editing.recipientPhone;
+      if (stops[i].fulfillment === "delivery" && !stops[i].recipientPhone.trim() && !neverHad) {
         setError(`${many ? `Order ${i + 1}: ` : ""}A delivery needs the recipient's phone number, for the driver.`);
         return;
       }

@@ -48,7 +48,7 @@ export type IntakePayload = {
   email: string; // may be ""
   fulfillment: "delivery" | "pickup";
   recipient: string; // delivery only; "" on pickup
-  recipientPhone: string; // delivery only, optional; "" on pickup
+  recipientPhone: string; // delivery only, required there; "" on pickup
   street: string; // delivery only
   town: string; // delivery only
   zip: string; // delivery only
@@ -132,6 +132,11 @@ export async function priceOrder(raw: unknown): Promise<{ order: PricedOrder } |
   if (!date) return { error: "A requested date is required." };
   if (fulfillment === "delivery" && (!street || !town)) {
     return { error: "A delivery order needs a street address and a town." };
+  }
+  // The driver calls it (Katy, 2026-12-14). The cart's box is required too;
+  // this holds for a page left open since before that, and for spaces.
+  if (fulfillment === "delivery" && recipientPhone.replace(/\D/g, "").length < 7) {
+    return { error: "A delivery needs the recipient's phone number, for the driver. If it is coming to you, use your own." };
   }
   // Required since 2026-10-13 (Kevin): the receipt, the copy of the order
   // and the delivered note all go here; an online order without one has
