@@ -9,6 +9,7 @@ import { deliveryFeeFor, deliveryMinimumFor, site } from "@/lib/site";
 import { href } from "@/lib/nav";
 import { occasions } from "@/lib/occasions";
 import { loadSquareSdk, type BillingContact, type SquareCard } from "@/lib/square/web-sdk";
+import { taxFor } from "@/lib/workroom/derive";
 
 /**
  * THE CART, AND A CHECKOUT THAT SENDS SOMEWHERE.
@@ -305,9 +306,11 @@ export default function CartView() {
      retired; see site.ts). The server charges the same number in the
      order route; Square's own order-total check would catch any drift. */
   const deliveryCents = deliveryFee !== undefined ? Math.round(deliveryFee * 100) : 0;
-  // Michigan sales tax on the items, the server's own arithmetic
-  // (intake.ts taxFor): never on delivery, never on the fee.
-  const taxCents = Math.round(Math.round(subtotal * 100) * site.taxRate);
+  // Michigan sales tax on the items, by the server's own function
+  // (derive.ts taxFor, which intake.ts charges by): never on food, never on
+  // delivery, never on the fee. A copy of the sum here once went on taxing
+  // tea after the server had stopped (2026-12-14).
+  const taxCents = Math.round(taxFor(items.map((i) => ({ slug: i.product.slug, name: i.product.name, qty: i.qty, each: i.product.price }))) * 100);
   const baseCents = Math.round(subtotal * 100) + taxCents + (delivering0 ? deliveryCents : 0);
   const convenienceCents = cfg.feeCents ?? 99;
   const cardTotalCents = baseCents + convenienceCents;

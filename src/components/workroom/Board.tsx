@@ -9,7 +9,7 @@ import { INITIALS_ERROR, InitialsInput, field, isInitials, labelText, money, pho
 import { balanceCents, clock12, collectedCents, grossPaidCents, HISTORY_DAYS, isDeliveryLine, isTaxLine, normalizeVariety, owedNowCents, paidByHandOnly, paidInParts, payWord, printPaperFor, refundableCents, refundedCents, squareMoney, taxFor, waitingToPrint, zipFeeCentsToAppend, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
 import PayControls, { ApplyCredit, CashTendered, ReversedNote, TakeBack, changeFor } from "@/components/workroom/PayControls";
 import RefundControl from "@/components/workroom/Refund";
-import { anyReceiptMissed, receiptWord, receiptsWord, type ReceiptLike } from "@/lib/workroom/receipt-words";
+import { anyReceiptMissed, looksLikeEmail, QUICK_EMAIL_ERROR, receiptWord, receiptsWord, type ReceiptLike } from "@/lib/workroom/receipt-words";
 
 /**
  * The order board. Adapted from the pjs kitchen screen, at florist pace:
@@ -2151,7 +2151,7 @@ function stopMath(s: Stop, library: StemPrice[], products: Product[], taxExempt:
   // zip is still a delivery, and the website would have refused it too).
   const minimum = delivering && s.zip.trim().length >= 5 ? deliveryMinimumFor(s.zip.trim()) : 0;
   const underMinimum = minimum > 0 && !anyUnpriced && items > 0 && items < minimum;
-  const tax = taxFor(s.lines.map((l) => ({ name: l.custom.trim() || "item", qty: l.qty, each: lineEachIn(library, products, l, lock), slug: l.slug || null, food: l.food })), taxExempt);
+  const tax = taxFor(s.lines.map((l) => ({ name: l.custom.trim() || "item", qty: l.qty, each: lineEachIn(library, products, l, lock), slug: l.slug || null, food: !l.slug && l.food })), taxExempt);
   const total = Math.round((items + fee + tax) * 100) / 100;
   return { delivering, items, anyUnpriced, sheetFee, deliveryFee, feeTyped, fee, minimum, underMinimum, tax, total };
 }
@@ -2735,7 +2735,7 @@ function ItemsEditor({
               <select
                 aria-label={aria(`Item ${i + 1} product`)}
                 value={l.slug}
-                onChange={(e) => setLine(i, { slug: e.target.value })}
+                onChange={(e) => setLine(i, { slug: e.target.value, ...(e.target.value ? { food: false } : {}) })}
                 style={{ ...field, flex: "2 1 180px", minWidth: 0, width: "auto" }}
               >
                 <option value="">Custom item…</option>
@@ -2986,7 +2986,7 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
       board missed it. Only the first is "Done"; the other two keep the
       sale in the panel, with its pay buttons and the warning, so the
       rest is taken or the mark is made before the next customer. */
-  const finish = (method?: "card" | "cash" | "manual", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null }) => {
+  const finish = (method?: "card" | "cash" | "manual", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null; receipts?: ReceiptLike[] }) => {
     onChanged();
     const paidCents = cents ?? Math.round(m.total * 100);
     if (method && outcome && (!outcome.settled || outcome.boardMissed)) {
@@ -2998,8 +2998,13 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
     // cash (this panel's own button, or PayControls once the sale is on
     // the board), so one figure is computed for one payment.
     const back = outcome?.changeCents ?? null;
-    setDone(`Done: ${money(paidCents / 100)} ${word}.${back !== null && back > 0 ? ` Change ${money(back / 100)}.` : ""}`);
+    // What became of the receipt, said with the sale: the customer is
+    // still at the counter, and a missed one can be put right there.
+    const missed = anyReceiptMissed(outcome?.receipts);
+    const said = receiptsWord(outcome?.receipts);
+    setDone(`Done: ${money(paidCents / 100)} ${word}.${back !== null && back > 0 ? ` Change ${money(back / 100)}.` : ""}${said && !missed ? ` ${said}` : ""}`);
     clear();
+    if (missed) setError(said);
   };
 
   /** After a charge the board missed: record it by hand for the charged
@@ -3047,6 +3052,10 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
       setError(INITIALS_ERROR);
       return;
     }
+    if (email.trim() && !looksLikeEmail(email)) {
+      setError(QUICK_EMAIL_ERROR);
+      return;
+    }
     setBusy(method);
     /** The order once it is on the board, so a dropped connection after
         that point keeps paying THIS one instead of writing a second. */
@@ -3084,14 +3093,14 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: o.id, method }),
       });
-      const pd = (await pr.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      const pd = (await pr.json().catch(() => null)) as { ok?: boolean; error?: string; receipts?: ReceiptLike[] } | null;
       if (!pr.ok || !pd?.ok) {
         setPlaced({ id: o.id, number: o.number, subtotal: o.subtotal, start: "idle", why: `${pd?.error || "The payment did not go through."} Take the payment here or from its card; nothing was charged.` });
         return;
       }
       const due = Math.round(o.subtotal * 100);
       const back = method === "cash" ? changeFor(tendered, due) : null;
-      finish(method, due, { settled: true, boardMissed: false, changeCents: back !== null && back > 0 ? back : null });
+      finish(method, due, { settled: true, boardMissed: false, changeCents: back !== null && back > 0 ? back : null, receipts: pd.receipts });
     } catch {
       if (o) {
         // On the board already; the retry pays this one, never a second.
@@ -3363,8 +3372,10 @@ function PhoneOrderForm({
       );
       // A delivery needs the recipient's number (Katy, 2026-12-14): the
       // driver calls it from the stub, and a card with none is a card
-      // that comes back.
-      if (stops[i].fulfillment === "delivery" && !stops[i].recipientPhone.trim()) {
+      // that comes back. An order that never had one (the wedding and
+      // funeral pads deliver to a venue) can still be edited without it.
+      const neverHad = !!editing && editing.fulfillment === "delivery" && !editing.recipientPhone;
+      if (stops[i].fulfillment === "delivery" && !stops[i].recipientPhone.trim() && !neverHad) {
         setError(`${many ? `Order ${i + 1}: ` : ""}A delivery needs the recipient's phone number, for the driver.`);
         return;
       }

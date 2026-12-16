@@ -681,7 +681,7 @@ function SheetView({ view, win, s, day, prev }: { view: View; win: Window; s: Sh
     ["Delivery charges (not taxed)", c$(t.delivery)],
     ...(t.setup > 0 ? ([["Setup and installation (not taxed)", c$(t.setup)]] as [string, string][]) : []),
   ];
-  const taxTotal = (t: Sheet["taxPaid"]): [string, string] => ["Gross sales, before tax", c$(t.taxable + t.exempt + t.third + t.delivery + t.setup)];
+  const taxTotal = (t: Sheet["taxPaid"]): [string, string] => ["Gross sales, before tax", c$(t.taxable + t.exempt + t.third + t.food + t.delivery + t.setup)];
   const written = s.written.filter((o) => o.status !== "canceled");
   const stamp = view === "day" ? day : win.days[0]?.slice(0, 7) ?? "";
   const checksCents = s.checks.reduce((a, k) => a + k.cents, 0);
@@ -717,7 +717,7 @@ function SheetView({ view, win, s, day, prev }: { view: View; win: Window; s: Sh
           o.fulfillment,
           o.occasion ?? "",
           o.poNumber ?? "",
-          o.lines.filter((l) => !isUntaxedLine(l)).map((l) => `${l.qty} x ${l.name}`).join("; "),
+          o.lines.filter((l) => !isUntaxedLine(l) || isFoodLine(l)).map((l) => `${l.qty} x ${l.name}`).join("; "),
           csv$(total - tax),
           csv$(tax),
           csv$(total),

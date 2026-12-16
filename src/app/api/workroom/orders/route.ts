@@ -9,6 +9,7 @@ import { getCatalog } from "@/lib/catalog-live";
 import { balanceCents, deliveryLineName, isDeliveryLine, isTaxLine, normalizeVariety, squareMoney, withTaxLine, refundableCents } from "@/lib/workroom/derive";
 import { INITIALS_ERROR } from "@/lib/workroom/initials";
 import { accountEmailFor, ownEmail } from "@/lib/workroom/account-email";
+import { looksLikeEmail, QUICK_EMAIL_ERROR } from "@/lib/workroom/receipt-words";
 import { sendDeliveredEmail, sendRefundEmail, sendWorkroomReceipt } from "@/lib/intake";
 
 /**
@@ -251,6 +252,16 @@ async function parseBody(p: Record<string, unknown>, cache: PriceCache = { stemP
   };
 }
 
+/** A DELIVERY NEEDS THE RECIPIENT'S PHONE (Katy, 2026-12-14), the same rule
+    and words as the write-up form's own check. Asked of that form's new
+    orders (the `deliveries` list) and NOT of a flat new one: those come
+    from the wedding and funeral quote pads, which deliver to a venue and
+    have no recipient phone to give. An edit may not take the phone off, or
+    turn a pickup into a delivery without one; a delivery that never had
+    one can still be edited. */
+const needsRecipientPhone = (f: { fulfillment: string; recipientPhone?: string }) => f.fulfillment === "delivery" && !f.recipientPhone;
+const RECIPIENT_PHONE_ERROR = "A delivery needs the recipient's phone number, for the driver.";
+
 /** A DV- number nobody on the board has. Same shape as the email tickets,
     P for phone so the two streams cannot collide. A thousand values per
     date is few enough that a busy holiday would repeat one, so each
@@ -334,6 +345,9 @@ export async function POST(req: Request) {
     if ("error" in parsed) {
       return NextResponse.json({ error: stops.length > 1 ? `Order ${i + 1}: ${parsed.error}` : parsed.error }, { status: 400 });
     }
+    if (Array.isArray(p.deliveries) && needsRecipientPhone(parsed.fields)) {
+      return NextResponse.json({ error: stops.length > 1 ? `Order ${i + 1}: ${RECIPIENT_PHONE_ERROR}` : RECIPIENT_PHONE_ERROR }, { status: 400 });
+    }
     parsedAll.push(parsed.fields);
   }
   // A $0 quick sale would be born done, never paid, and so invisible on
@@ -341,6 +355,9 @@ export async function POST(req: Request) {
   // the same words; the route refuses it too.
   if (quick && parsedAll[0].lines.some((l) => !isTaxLine(l) && !(l.each > 0))) {
     return NextResponse.json({ error: "A quick sale needs a price on every item." }, { status: 400 });
+  }
+  if (quick && parsedAll[0].email && !looksLikeEmail(parsedAll[0].email)) {
+    return NextResponse.json({ error: QUICK_EMAIL_ERROR }, { status: 400 });
   }
   // WRITTEN UP TWICE, CAUGHT AT THE DOOR (Katy, 2026-11-02; the rule is in
   // duplicate.ts). Same customer, same recipient, same day as an order
@@ -423,7 +440,10 @@ export async function POST(req: Request) {
   // The form asks for an email "for their receipt"; this is the receipt,
   // one for the whole sale. Best-effort and awaited; a bounced copy never
   // fails the write-up. Not for a held order: nothing has been promised yet.
-  if (orders[0].email && orders[0].status !== "hold") await sendWorkroomReceipt(orders);
+  // Nor for a quick sale: it is paid in the next breath, and the payment
+  // sends the one receipt (two went out before 2026-12-16, the first of
+  // them before any money was taken).
+  if (!quick && orders[0].email && orders[0].status !== "hold") await sendWorkroomReceipt(orders);
   return NextResponse.json({ ok: true, order: orders[0], orders });
 }
 
@@ -461,6 +481,7 @@ export async function PUT(req: Request) {
   const lock = new Map(existing.lines.filter((l) => l.slug && !l.parts).map((l) => [l.slug as string, { each: l.each, name: l.name }]));
   const parsed = await parseBody(p, undefined, lock);
   if ("error" in parsed) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  if (needsRecipientPhone(parsed.fields) && !needsRecipientPhone(existing)) return NextResponse.json({ error: RECIPIENT_PHONE_ERROR }, { status: 400 });
   // Hold is for a ticket nobody has made or paid yet; anywhere else the
   // status stays where it is.
   const canHold = !existing.payment && ["hold", "new", "confirmed"].includes(existing.status);
