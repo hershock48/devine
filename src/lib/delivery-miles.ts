@@ -36,10 +36,12 @@ export function feeForMiles(miles: number): number {
   return Math.max(r.leastFee, fee);
 }
 
-/** "12.4 miles", "1 mile". */
+/** "12.4 miles", "1 mile". When the drive back is charged too it says so,
+    "12.4 miles each way", or $24.80 beside 12.4 miles at $1.00 a mile
+    reads as a mistake. */
 export const milesWords = (miles: number): string => {
   const m = roundMiles(miles);
-  return `${m % 1 === 0 ? m.toFixed(0) : m.toFixed(1)} ${m === 1 ? "mile" : "miles"}`;
+  return `${m % 1 === 0 ? m.toFixed(0) : m.toFixed(1)} ${m === 1 ? "mile" : "miles"}${site.deliveryByMile.roundTrip ? " each way" : ""}`;
 };
 
 /** The rule in a customer's words, built from the rates so a change to a
@@ -60,8 +62,9 @@ export const leastFeeWords = (): string =>
   site.deliveryByMile.leastFee > 0 ? `${money(site.deliveryByMile.leastFee)} at the least` : "";
 
 /** Does this ticket line say it was priced by the mile? (Its label ends
-    "..., 12.4 miles)".) The board reads this to say where a fee came from. */
-export const isMileLine = (name: string): boolean => /, \d+(?:\.\d)? miles?\)$/.test(name);
+    "..., 12.4 miles)" or "..., 12.4 miles each way)".) The board reads this
+    to say where a fee came from. */
+export const isMileLine = (name: string): boolean => /, \d+(?:\.\d)? miles?(?: each way)?\)$/.test(name);
 
 /** The label on a ticket line, a receipt row or an email row. */
 export const deliveryLabel = (zip: string, price?: DeliveryPrice | null): string =>
