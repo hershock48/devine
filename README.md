@@ -366,18 +366,18 @@ homepage hero, shop-3 the homepage band, shop-2 greening, shop-1 about.
 
 ## Delivery by the mile
 
-Built 2026-12-09 and **switched off**. Katy, through Kevin: "$1.00 / mile",
+Built 2026-12-09, **switched on 2026-12-16**. Katy, through Kevin: "$1.00 / mile",
 "lets go for both and see how that works for us", "the minimum should stay".
 
 **The switch and the rates are one block in `src/lib/site.ts`** (`deliveryByMile`).
-Off, every delivery is priced by her zip sheet exactly as before and nothing below
-runs. The miles count there and back (`roundTrip`): "both" was her answer to one way
+Set `on` to false and every delivery is priced by her zip sheet exactly as before and
+nothing below runs. The miles count there and back (`roundTrip`): "both" was her answer to one way
 or both ways (Kevin, 2026-12-16), not a flat amount plus miles as first read here.
-Still owed before it goes on:
 
-- Her eyes on the prices it makes. Far towns cost more than the sheet, near ones less.
-- The least a delivery costs, however close (`leastFee`, set to the $8.95 Marshall
-  pays today).
+What the prices do, measured 2026-12-16. Nearly every delivery outside Marshall costs
+more than the sheet. `leastFee` is the $8.95 Marshall paid on the sheet; it reaches about
+4.4 miles out, and the rest of the 49068 zip runs from $9.00 to $26.80. The miles are the
+fastest route, which can be up to 3.6 miles longer each way than the shortest.
 
 The $45 and $55 order minimums are untouched: she said the minimum stays.
 
