@@ -311,6 +311,13 @@ export const products: Product[] = [
 // ---- lookups -------------------------------------------------------------
 
 export const bySlug = new Map(products.map((p) => [p.slug, p]));
+/** FOOD, NOT TAXED (Katy, 2026-12-14: "no tax on food items"). Michigan
+    exempts food and food ingredients sold to take home, candy and tea
+    included (MCL 205.54g; Treasury's draft 2024 rule lists candy,
+    chocolate and tea bags among exempt groceries). By slug, in code, so
+    the rule holds whatever the live catalog rows carry; a custom line
+    says so with its own Food box on the write-up. */
+export const foodSlugs = new Set(["magic-hour-vitality-tea", "magic-hour-balance-tea", "magic-hour-rest-tea", "bohemian-breakfast-tea", "petite-box-of-chocolates", "grand-collection-of-chocolates"]);
 export const catBySlug = new Map(categories.map((c) => [c.slug, c]));
 /** The shelves the shop shows: the index, the nav, the homepage occasions,
     the sitemap and the /shop pages read these, never `categories`. */

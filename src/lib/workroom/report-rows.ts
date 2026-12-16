@@ -17,7 +17,9 @@ import type { SquareSale, WorkroomOrder } from "./store";
  * memory store and Postgres cannot hand the sheets different shapes.
  */
 
-export type ReportLine = { slug: string | null; name: string; qty: number; each: number };
+/** `food` is the counter's mark on a custom line (derive.ts isFoodLine):
+    without it the sheets would count an untaxed sale as a taxable one. */
+export type ReportLine = { slug: string | null; name: string; qty: number; each: number; food?: boolean };
 export type ReportPayment = {
   at: number;
   method: string;
@@ -97,7 +99,7 @@ export function toReportOrder(o: WorkroomOrder): ReportOrder {
     ...(o.occasion ? { occasion: o.occasion } : {}),
     zip: o.zip,
     date: o.date,
-    lines: (o.lines ?? []).map((l) => ({ slug: l.slug, name: l.name, qty: l.qty, each: l.each })),
+    lines: (o.lines ?? []).map((l) => ({ slug: l.slug, name: l.name, qty: l.qty, each: l.each, ...(l.food ? { food: true } : {}) })),
     subtotal: o.subtotal,
     createdAt: o.createdAt,
     ...(o.payment ? { payment: o.payment } : {}),

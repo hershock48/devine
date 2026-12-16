@@ -1,3 +1,4 @@
+import { foodSlugs } from "@/lib/catalog";
 import { deliveryFeeFor, site } from "@/lib/site";
 /**
  * The workroom's shared arithmetic. One copy of every rule that more than
@@ -70,12 +71,15 @@ export const taxLineName = `Sales tax (${Math.round(site.taxRate * 100)}%)`;
 /** The quote pads' setup lines ("Setup & installation", "Setup at the
     service"): a service, untaxed on her sheet like delivery. */
 export const isSetupLine = (l: { name: string }) => l.name.startsWith("Setup");
-/** What the tax is NOT on: delivery, setup, and an earlier tax line. */
-export const isUntaxedLine = (l: { name: string }) => isDeliveryLine(l) || isTaxLine(l) || isSetupLine(l);
+/** Food (Katy, 2026-12-14): a catalog food by slug, or a custom line the
+    counter marked as food. Michigan does not tax it. */
+export const isFoodLine = (l: { slug?: string | null; food?: boolean }) => l.food === true || (!!l.slug && foodSlugs.has(l.slug));
+/** What the tax is NOT on: delivery, setup, food, and an earlier tax line. */
+export const isUntaxedLine = (l: { name: string; slug?: string | null; food?: boolean }) => isDeliveryLine(l) || isTaxLine(l) || isSetupLine(l) || isFoodLine(l);
 /** The tax, in dollars, on a ticket's items (everything but the untaxed
     lines above), at site.taxRate, rounded to the cent once on the sum.
     Zero when exempt. */
-export const taxFor = (lines: { name: string; qty: number; each: number }[], exempt = false): number => {
+export const taxFor = (lines: { name: string; qty: number; each: number; slug?: string | null; food?: boolean }[], exempt = false): number => {
   if (exempt) return 0;
   const cents = lines.filter((l) => !isUntaxedLine(l)).reduce((s, l) => s + Math.round(l.each * l.qty * 100), 0);
   return Math.round(cents * site.taxRate) / 100;

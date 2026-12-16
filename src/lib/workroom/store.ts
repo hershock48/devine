@@ -62,6 +62,9 @@ export type WorkroomLine = {
       times her per-stem retail from the stem library, computed server-side
       at write time and kept here as the record of what was promised. */
   parts?: { variety: string; stems: number }[];
+  /** A custom line the counter marked as food (untaxed; derive.ts
+      isFoodLine). Catalog food needs no mark: it is known by slug. */
+  food?: boolean;
 };
 
 /**
