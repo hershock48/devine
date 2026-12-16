@@ -371,13 +371,13 @@ Built 2026-12-09 and **switched off**. Katy, through Kevin: "$1.00 / mile",
 
 **The switch and the rates are one block in `src/lib/site.ts`** (`deliveryByMile`).
 Off, every delivery is priced by her zip sheet exactly as before and nothing below
-runs. Three answers are still owed before it goes on, and the numbers in that block
-are a reading of her note until she gives them:
+runs. The miles count there and back (`roundTrip`): "both" was her answer to one way
+or both ways (Kevin, 2026-12-16), not a flat amount plus miles as first read here.
+Still owed before it goes on:
 
-- Do the miles count one way, or there and back? (`roundTrip`)
-- Does a flat amount come first, before the miles? (`baseFee`)
-- What is the least a delivery costs, however close? (`leastFee`, set to the
-  $8.95 Marshall pays today)
+- Her eyes on the prices it makes. Far towns cost more than the sheet, near ones less.
+- The least a delivery costs, however close (`leastFee`, set to the $8.95 Marshall
+  pays today).
 
 The $45 and $55 order minimums are untouched: she said the minimum stays.
 

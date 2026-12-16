@@ -113,19 +113,19 @@ export const site = {
    * stays as the list of places we deliver to, and as the price whenever an
    * address cannot be found on the map, so a delivery never goes unpriced.
    *
-   * OFF until three things she has not said are settled (README, "Delivery
-   * by the mile"): whether the miles count one way or there and back,
-   * whether a flat amount comes first, and the least a delivery costs.
-   * The numbers below are a reading of her note, not her confirmed prices.
+   * The miles count there and back: asked one way or both ways, she said
+   * both (Kevin, 2026-12-16). OFF until she has seen the prices this makes
+   * and settled the least a delivery costs (README, "Delivery by the mile").
    */
   deliveryByMile: {
     /** The switch. Off, every delivery is priced by the zip sheet, as before. */
     on: false as boolean,
     /** Dollars for each mile driven. Hers. */
     perMile: 1.0,
-    /** Count the drive back as well as the drive there. OPEN. */
-    roundTrip: false as boolean,
-    /** A flat amount every delivery starts at, before the miles. OPEN. */
+    /** Count the drive back as well as the drive there. Hers: "both". */
+    roundTrip: true as boolean,
+    /** A flat amount every delivery starts at, before the miles. She has
+        not asked for one. */
     baseFee: 0,
     /** The least a delivery costs, however close. OPEN (8.95 is what
         Marshall pays on the sheet today). */
