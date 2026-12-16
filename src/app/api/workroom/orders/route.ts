@@ -9,6 +9,7 @@ import { getCatalog } from "@/lib/catalog-live";
 import { balanceCents, deliveryLineName, isDeliveryLine, isTaxLine, normalizeVariety, squareMoney, withTaxLine, refundableCents } from "@/lib/workroom/derive";
 import { INITIALS_ERROR } from "@/lib/workroom/initials";
 import { accountEmailFor, ownEmail } from "@/lib/workroom/account-email";
+import { looksLikeEmail, QUICK_EMAIL_ERROR } from "@/lib/workroom/receipt-words";
 import { sendDeliveredEmail, sendRefundEmail, sendWorkroomReceipt } from "@/lib/intake";
 
 /**
@@ -355,6 +356,9 @@ export async function POST(req: Request) {
   if (quick && parsedAll[0].lines.some((l) => !isTaxLine(l) && !(l.each > 0))) {
     return NextResponse.json({ error: "A quick sale needs a price on every item." }, { status: 400 });
   }
+  if (quick && parsedAll[0].email && !looksLikeEmail(parsedAll[0].email)) {
+    return NextResponse.json({ error: QUICK_EMAIL_ERROR }, { status: 400 });
+  }
   // WRITTEN UP TWICE, CAUGHT AT THE DOOR (Katy, 2026-11-02; the rule is in
   // duplicate.ts). Same customer, same recipient, same day as an order
   // already open: refused with the number, and the form offers to insist
@@ -436,7 +440,10 @@ export async function POST(req: Request) {
   // The form asks for an email "for their receipt"; this is the receipt,
   // one for the whole sale. Best-effort and awaited; a bounced copy never
   // fails the write-up. Not for a held order: nothing has been promised yet.
-  if (orders[0].email && orders[0].status !== "hold") await sendWorkroomReceipt(orders);
+  // Nor for a quick sale: it is paid in the next breath, and the payment
+  // sends the one receipt (two went out before 2026-12-16, the first of
+  // them before any money was taken).
+  if (!quick && orders[0].email && orders[0].status !== "hold") await sendWorkroomReceipt(orders);
   return NextResponse.json({ ok: true, order: orders[0], orders });
 }
 

@@ -7,6 +7,11 @@ import { site } from "@/lib/site";
  */
 export type ReceiptLike = { at?: number; to: string; via?: "order" | "account"; tried?: string; why?: "none" | "lookup" | "mail-off" | "refused"; cents?: number; pending?: true };
 
+/** Close enough to an address to send to. The quick sale asks before the
+    money is taken, while the customer is there to spell it again. */
+export const looksLikeEmail = (s: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.trim());
+export const QUICK_EMAIL_ERROR = "That email does not look right. Fix it, or clear it to ring the sale without a receipt.";
+
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const stamp = (ms: number) => new Date(ms).toLocaleString("en-US", { timeZone: site.timeZone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
