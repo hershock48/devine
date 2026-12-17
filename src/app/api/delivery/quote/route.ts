@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { priceDelivery } from "@/lib/delivery-lookup";
 import { byMileOn } from "@/lib/delivery-miles";
-import { deliveryFeeFor } from "@/lib/site";
+import { deliveryFeeFor, fiveDigitZip } from "@/lib/site";
 
 /*
   WHAT WOULD THIS DELIVERY COST? The cart asks here once the street, town
@@ -44,7 +44,7 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ ok: false, error: "Nothing to price." }, { status: 400 });
   }
-  const street = str(body.street, 160), town = str(body.town, 80), zip = str(body.zip, 10);
+  const street = str(body.street, 160), town = str(body.town, 80), zip = fiveDigitZip(str(body.zip, 10));
   const sheet = deliveryFeeFor(zip);
   if (sheet === undefined) return NextResponse.json({ ok: false, reason: "zip" });
 

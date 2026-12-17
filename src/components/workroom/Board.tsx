@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { foodSlugs, type Product } from "@/lib/catalog";
 import { useProducts } from "@/components/CatalogContext";
 import { occasions } from "@/lib/occasions";
-import { deliveryFeeFor, deliveryMinimumFor, site } from "@/lib/site";
+import { deliveryFeeFor, deliveryMinimumFor, fiveDigitZip, site } from "@/lib/site";
 import { byMileOn, isMileLine, milesWords } from "@/lib/delivery-miles";
 import { INITIALS_ERROR, InitialsInput, field, isInitials, labelText, money, phoneKey, radio, textButton, todayISO, MemoryWarning, PinGate, RemoveDuplicate } from "@/components/workroom/ui";
 import { balanceCents, clock12, collectedCents, grossPaidCents, HISTORY_DAYS, isDeliveryLine, isTaxLine, normalizeVariety, owedNowCents, paidByHandOnly, paidInParts, payWord, printPaperFor, refundableCents, refundedCents, squareMoney, taxFor, waitingToPrint, zipFeeCentsToAppend, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
@@ -2050,6 +2050,29 @@ type Stop = {
 /** The address a by-the-mile price belongs to. */
 const stopAddrKey = (s: { street: string; town: string; zip: string }): string =>
   `${s.street.trim().replace(/\s+/g, " ").toLowerCase()}|${s.town.trim().replace(/\s+/g, " ").toLowerCase()}|${s.zip.trim()}`;
+/** Is this order's fee still waiting on its miles? By the mile, a delivery
+    to a zip on the list has its own price as soon as the street and town
+    are in, and until the server has said it the box holds the zip list's. */
+const mileOwed = (s: Stop): boolean =>
+  byMileOn() && s.fulfillment === "delivery" && deliveryFeeFor(s.zip.trim()) !== undefined && s.street.trim().length >= 3 && s.town.trim().length >= 2 && !(s.mile && s.mile.key === stopAddrKey(s));
+/** Ask what one address costs. Never throws, and never waits for good: an
+    unanswered ask is "not found", and the zip list prices it. */
+async function askMile(s: Stop): Promise<NonNullable<Stop["mile"]>> {
+  const key = stopAddrKey(s);
+  try {
+    const r = await fetch("/api/delivery/quote", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ street: s.street, town: s.town, zip: s.zip.trim() }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const d = r.ok ? await r.json() : null;
+    if (d?.ok && d.by === "mile" && typeof d.miles === "number" && typeof d.feeCents === "number") return { key, fee: d.feeCents / 100, miles: d.miles };
+  } catch {
+    // falls through to the zip list's price
+  }
+  return { key, fee: null, miles: null };
+}
 let stopSeq = 0;
 const blankStop = (from: Partial<Stop> = {}): Stop => ({
   key: ++stopSeq,
@@ -2073,7 +2096,7 @@ const blankStop = (from: Partial<Stop> = {}): Stop => ({
 /** A stored order back into the form's shape, for editing. */
 const stopFromOrder = (o: Order): Stop => {
   const dl = o.lines.find(isDeliveryLine);
-  const listFee = deliveryFeeFor((o.zip ?? "").trim());
+  const listFee = deliveryFeeFor(fiveDigitZip(o.zip ?? "").trim());
   return blankStop({
     fulfillment: o.fulfillment,
     recipient: o.recipient ?? "",
@@ -2081,7 +2104,7 @@ const stopFromOrder = (o: Order): Stop => {
     company: o.company ?? "",
     street: o.street ?? "",
     town: o.town ?? "",
-    zip: o.zip ?? "",
+    zip: fiveDigitZip(o.zip ?? ""),
     // By the mile, an order written with no delivery line was priced from
     // the zip list: a website order sent while cards were off, before the
     // switch went on or when the map lookup missed. Opening it to fix a
@@ -2294,23 +2317,14 @@ function StopFields({
      then shows that price, and whoever is on the phone can still type
      over it (Katy, 2026-10-06: the person quoting can change the fee). */
   const mileKey = stopAddrKey(s);
-  const wantsMile = byMileOn() && m.delivering && m.sheetFee !== undefined && s.street.trim().length >= 3 && s.town.trim().length >= 2 && !(s.mile && s.mile.key === mileKey);
+  const wantsMile = mileOwed(s);
   useEffect(() => {
     if (!wantsMile) return;
     let dead = false;
     const t = setTimeout(() => {
-      fetch("/api/delivery/quote", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ street: s.street, town: s.town, zip: s.zip.trim() }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (dead || !d?.ok) return;
-          const found = d.by === "mile" && typeof d.miles === "number" && typeof d.feeCents === "number";
-          patch({ mile: { key: mileKey, fee: found ? d.feeCents / 100 : null, miles: found ? d.miles : null } });
-        })
-        .catch(() => {});
+      askMile(s).then((mile) => {
+        if (!dead) patch({ mile });
+      });
     }, 900);
     return () => {
       dead = true;
@@ -2623,7 +2637,9 @@ function StopFields({
             style={field}
           />
           <span className="muted" style={{ fontSize: 13, display: "block", marginTop: 4 }}>
-            {m.mile && m.mile.fee !== null && m.mile.miles !== null
+            {wantsMile && s.feeOverride === null
+              ? "Working out the miles to that address…"
+              : m.mile && m.mile.fee !== null && m.mile.miles !== null
               ? Number(m.deliveryFee) === m.mile.fee
                 ? `Priced by the mile, ${milesWords(m.mile.miles)} from the shop. Change it if this one is different.`
                 : `By the mile it is ${money(m.mile.fee)} (${milesWords(m.mile.miles)}); this order charges what you typed.`
@@ -3400,7 +3416,7 @@ function PhoneOrderForm({
   /** The order just added, so its first field takes the cursor. */
   const [focusKey, setFocusKey] = useState<number | null>(null);
   const clearFocus = useCallback(() => setFocusKey(null), []);
-  const patchStop = (key: number, p: Partial<Stop>) => setStops((cur) => cur.map((s) => (s.key === key ? { ...s, ...p } : s)));
+  const patchStop = (key: number, p: Partial<Stop>) => setStops((cur) => cur.map((s) => (s.key === key ? { ...s, ...p, ...(p.zip !== undefined ? { zip: fiveDigitZip(p.zip) } : {}) } : s)));
   const [error, setError] = useState("");
   const [saving, setSaving] = useState<"" | "board" | "hold">("");
   /** WRITTEN UP TWICE, CAUGHT AT THE DOOR (Katy, 2026-11-02): the route
@@ -3456,6 +3472,23 @@ function PhoneOrderForm({
       return;
     }
     setSaving(hold ? "hold" : "board");
+    // SAVED BEFORE THE MILES CAME BACK. The box still held the zip list's
+    // price then, and the order went on the board at it. The price is asked
+    // for here instead; when it is not the one on the screen, it goes up
+    // and the person on the phone saves again with the right total in view.
+    const changed: string[] = [];
+    for (let i = 0; i < stops.length; i++) {
+      const s = stops[i];
+      if (s.feeOverride !== null || !mileOwed(s)) continue;
+      const mile = await askMile(s);
+      patchStop(s.key, { mile });
+      if (mile.fee !== null && mile.fee !== deliveryFeeFor(s.zip.trim())) changed.push(`${many ? `Order ${i + 1}: ` : ""}Delivery to that address is ${money(mile.fee)} by the mile.`);
+    }
+    if (changed.length) {
+      setSaving("");
+      setError(`${changed.join(" ")} Check the total, then save again.`);
+      return;
+    }
     const shared = {
       id: editing?.id,
       hold,

@@ -216,6 +216,13 @@ export function formatHours(h: (typeof site.hours)[number]): string {
 /** The flowers-subtotal minimum for a delivery to this zip: Marshall's own
     number for Marshall, the outside number for everywhere else. The website
     enforces it; the workroom only says it (the counter can agree otherwise). */
+/** THE FIVE DIGITS A DELIVERY IS PRICED BY. Browsers, phones and the shop's
+    own contact list often hold the nine-digit zip (49245-1234), and the fee
+    sheet knows only the five: before 2026-12-17 the checkout told a customer
+    in Homer that we do not deliver there. Anything that is not a zip yet
+    (half typed, a town name) is handed back as it was. */
+export const fiveDigitZip = (typed: string): string => typed.match(/^\s*(\d{5})[-\s]?\d{0,4}\s*$/)?.[1] ?? typed;
+
 export const deliveryMinimumFor = (zip: string): number =>
   zip === site.marshallZip ? site.deliveryMinimums.marshall : site.deliveryMinimums.outside;
 

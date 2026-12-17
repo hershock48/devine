@@ -5,7 +5,7 @@ import { useCart } from "@/components/Cart";
 import ProductImage from "@/components/ProductImage";
 import { money, type Product } from "@/lib/catalog";
 import { useProducts } from "@/components/CatalogContext";
-import { deliveryFeeFor, deliveryMinimumFor, site } from "@/lib/site";
+import { deliveryFeeFor, deliveryMinimumFor, fiveDigitZip, site } from "@/lib/site";
 import { byMileOn, leastFeeWords, mileRuleWords, milesWords } from "@/lib/delivery-miles";
 import { href } from "@/lib/nav";
 import { occasions } from "@/lib/occasions";
@@ -249,8 +249,9 @@ export default function CartView() {
     const t = setInterval(() => {
       // Whichever zip box is on screen (the cart's before checkout, the
       // address block's after), an autofilled value is read back.
-      const dom = (checkingOut ? zipRef.current : zipCartRef.current)?.value;
-      if (dom === undefined) return;
+      const seen = (checkingOut ? zipRef.current : zipCartRef.current)?.value;
+      if (seen === undefined) return;
+      const dom = fiveDigitZip(seen);
       setZip((cur) => (dom !== cur ? dom : cur));
       // By the mile the price hangs off the street and the town as well,
       // so an autofilled street or town is read back the same way. Without
@@ -451,7 +452,7 @@ export default function CartView() {
     const dRecipientPhone = dom("recipientPhone", recipientPhone);
     const dStreet = dom("street", street);
     const dTown = dom("town", town);
-    const dZip = dom("zip", zip);
+    const dZip = fiveDigitZip(dom("zip", zip));
     setName(dName); setPhone(dPhone); setEmail(dEmail);
     setRecipient(dRecipient); setRecipientPhone(dRecipientPhone); setStreet(dStreet); setTown(dTown); setZip(dZip);
 
@@ -813,7 +814,7 @@ export default function CartView() {
                     ref={zipCartRef}
                     name="zip-cart"
                     value={zip}
-                    onChange={(e) => setZip(e.target.value)}
+                    onChange={(e) => setZip(fiveDigitZip(e.target.value))}
                     inputMode="numeric"
                     autoComplete="postal-code"
                     maxLength={5}
@@ -892,7 +893,7 @@ export default function CartView() {
                         </label>
                         <label>
                           <span style={labelText}>Zip</span>
-                          <input ref={zipRef} name="zip" value={zip} onChange={(e) => setZip(e.target.value)} required={cfg.cards} inputMode="numeric" autoComplete="postal-code" style={field} />
+                          <input ref={zipRef} name="zip" value={zip} onChange={(e) => setZip(fiveDigitZip(e.target.value))} required={cfg.cards} inputMode="numeric" autoComplete="postal-code" style={field} />
                         </label>
                       </div>
                     </>
