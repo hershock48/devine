@@ -1,7 +1,7 @@
 import { resolveSquare, squareApp } from "@/lib/square/oauth";
 import { square, squareConfig, SquareError } from "@/lib/square/client";
 import { NextResponse } from "next/server";
-import { deliveryFeeFor, site } from "@/lib/site";
+import { deliveryFeeFor, fiveDigitZip, site } from "@/lib/site";
 import { deliveryLabel } from "@/lib/delivery-miles";
 import { isWorkroomAuthed, isWorkroomOwner } from "@/lib/workroom/auth";
 import { getStore, newId, type DeliveredWhy, type OrderStatus, type WorkroomLine, type WorkroomOrder } from "@/lib/workroom/store";
@@ -181,7 +181,7 @@ async function parseBody(p: Record<string, unknown>, cache: PriceCache = { stemP
     pay route does not later append the sheet fee over the top of it.
   */
   const fulfillment = p.fulfillment === "pickup" ? "pickup" : "delivery";
-  const zip = str(p.zip, 10);
+  const zip = fiveDigitZip(str(p.zip, 10));
   if (fulfillment === "delivery") {
     const typed = typeof p.deliveryFee === "number" && Number.isFinite(p.deliveryFee) && p.deliveryFee >= 0 ? p.deliveryFee : undefined;
     const fee = typed !== undefined ? Math.round(typed * 100) / 100 : deliveryFeeFor(zip);

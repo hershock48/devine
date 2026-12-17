@@ -3,7 +3,7 @@ import "server-only";
 import { shopMail } from "@/lib/mail";
 import { money, type Product } from "@/lib/catalog";
 import { getCatalog } from "@/lib/catalog-live";
-import { site, addressOneLine, deliveryFeeFor, deliveryMinimumFor } from "@/lib/site";
+import { site, addressOneLine, deliveryFeeFor, deliveryMinimumFor, fiveDigitZip } from "@/lib/site";
 import { byMileOn, milesWords, type DeliveryPrice } from "@/lib/delivery-miles";
 import { priceDelivery } from "@/lib/delivery-lookup";
 import { clock12, isTaxLine, refundableCents, squareMoney, taxFor, taxLineName } from "@/lib/workroom/derive";
@@ -135,7 +135,7 @@ export async function priceOrder(raw: unknown): Promise<{ order: PricedOrder } |
   const recipientPhone = fulfillment === "delivery" ? str(p.recipientPhone, 40) : "";
   const street = str(p.street, 160);
   const town = str(p.town, 80);
-  const zip = str(p.zip, 10);
+  const zip = fiveDigitZip(str(p.zip, 10));
   const date = /^\d{4}-\d{2}-\d{2}$/.test(str(p.date, 10)) ? str(p.date, 10) : "";
 
   if (!date) return { error: "A requested date is required." };

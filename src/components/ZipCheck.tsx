@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { site } from "@/lib/site";
+import { fiveDigitZip, site } from "@/lib/site";
 
 /**
  * "Do we come to you", answered in one field.
@@ -18,7 +18,7 @@ import { site } from "@/lib/site";
  */
 export default function ZipCheck() {
   const [q, setQ] = useState("");
-  const cleaned = q.trim().toLowerCase();
+  const cleaned = fiveDigitZip(q).trim().toLowerCase();
 
   const result = useMemo(() => {
     if (cleaned.length < 3) return null;
