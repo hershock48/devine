@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import ZipCheck from "@/components/ZipCheck";
 import { site } from "@/lib/site";
+import { byMileOn, leastFeeWords, mileRuleWords } from "@/lib/delivery-miles";
 import { href } from "@/lib/nav";
 
 export const metadata: Metadata = {
@@ -23,6 +24,12 @@ export const metadata: Metadata = {
  *
  * Note the hedge in their own same-day language, "whenever possible", is kept. It is
  * a florist's honest caveat and upgrading it to a guarantee would be our invention.
+ *
+ * THE ONE EXCEPTION, since 2026-12: when delivery by the mile is switched on
+ * (site.ts), a fourth note states the rule in the owner's own rate, built from the
+ * same numbers the cart charges by, and credits the road data the miles come from
+ * (OpenStreetMap asks for that credit wherever its data is put to public use). With
+ * the switch off the page is exactly as it was.
  *
  * FLOW. This was one long .section: a heading, a checker, two lists and three tinted
  * boxes, all at one width with one rhythm. The check is the whole point of the page,
@@ -108,6 +115,18 @@ export default function Delivery() {
                 {site.address.parking}
               </p>
             </div>
+            {byMileOn() && (
+              <div>
+                <h3>What delivery costs</h3>
+                <p>
+                  Delivery is {mileRuleWords()}{leastFeeWords() ? ` (${leastFeeWords()})` : ""}. The cart
+                  shows the exact price for your address before you pay.
+                </p>
+                <p className="muted" style={{ fontSize: 13.5 }}>
+                  Driving miles are worked out from OpenStreetMap road data, &copy; OpenStreetMap contributors.
+                </p>
+              </div>
+            )}
           </div>
 
           <p className="btnrow" style={{ marginTop: "calc(var(--u) * 8)" }}>

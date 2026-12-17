@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { priceOrder, sendOrder, type PaidOnline, type PricedOrder } from "@/lib/intake";
-import { deliveryFeeFor, site } from "@/lib/site";
+import { site } from "@/lib/site";
+import { byMileOn, deliveryLabel, milesWords } from "@/lib/delivery-miles";
 import { cardsEnabled } from "@/lib/square/cards";
 import { chargeBoardOrder, isIdempotencyReuse, isPaymentUnsure, webFeeCents } from "@/lib/square/payments";
 import { getStore, newId, type OrderPayment, type SquareSale, type WorkroomOrder } from "@/lib/workroom/store";
-import { taxLineName, deliveryLineName } from "@/lib/workroom/derive";
+import { taxLineName } from "@/lib/workroom/derive";
 
 /**
  * POST /api/order. The only route on the site with a side effect.
@@ -59,6 +60,29 @@ export async function POST(req: Request) {
   // checked, never trusted for anything but the idempotency key.
   const attempt = typeof card?.attempt === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(card.attempt) ? card.attempt : "";
 
+  /*
+    THE DELIVERY FIGURE THE CUSTOMER SAW IS THE ONE THE ORDER CARRIES
+    (2026-12, with delivery by the mile). priceOrder worked the price out;
+    the cart sent the figure it was showing. If the two differ (the
+    address changed after the cart priced it, or the map lookup answered
+    differently this time) nothing is sent and nothing is charged, and the
+    answer carries the right price so the cart can show it and ask again.
+    Checked here, before either road, so an order paid on the call is held
+    to the same rule as one paid by card.
+  */
+  const d = priced.order.delivery;
+  const shown = priced.order.shownDeliveryCents;
+  if (priced.order.fulfillment === "delivery" && d && shown !== undefined && shown !== Math.round(d.fee * 100)) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: `Delivery to this address is $${d.fee.toFixed(2)}${d.by === "mile" ? ` (${milesWords(d.miles)} from our shop)` : ""}, so ${sourceId ? "nothing was charged" : "the order was not sent"}. The total is updated; check it, then ${sourceId ? "pay" : "send it"} again.`,
+        delivery: { by: d.by, feeCents: Math.round(d.fee * 100), ...(d.by === "mile" ? { miles: d.miles } : {}) },
+      },
+      { status: 400 },
+    );
+  }
+
   if (sourceId) return paidFlow(priced.order, sourceId, attempt);
   // ONLINE ORDERS ARE PAID ONLINE (Kevin, 2026-10-13): while cards are
   // on, by the same test the cart's config uses, an unpaid order is
@@ -79,7 +103,16 @@ export async function POST(req: Request) {
       is the order; a board miss is a log line, never a failed checkout.
     */
     try {
-      await getStore().createOrder(toWorkroomOrder(priced.order, newId("wr"), "new", null));
+      const wr = toWorkroomOrder(priced.order, newId("wr"), "new", null);
+      // A delivery priced by the miles carries its line from the start,
+      // so the customer's emailed figure is the one the board charges. A
+      // sheet-priced one is left as it always was: the pay route adds the
+      // sheet fee when the card is taken.
+      if (d?.by === "mile") {
+        wr.lines = [...wr.lines, { slug: null, name: deliveryLabel(priced.order.zip, d), qty: 1, each: d.fee }];
+        wr.subtotal = Math.round((wr.subtotal + d.fee) * 100) / 100;
+      }
+      await getStore().createOrder(wr);
     } catch (err) {
       console.error(`[devine] order ${priced.order.number} not written to the board:`, err);
     }
@@ -103,26 +136,41 @@ async function paidFlow(order: PricedOrder, sourceId: string, attempt: string) {
     per-zip fee sheet and minimums, which dissolved the reason this was
     pickup-only (an unpriceable delivery meant an unchargeable total).
     One gate remains here: a zip off her sheet cannot be priced. The
-    minimum is checked once, in priceOrder, for every order shape.
+    minimum is checked once, in priceOrder, for every order shape, and
+    the delivery figure the cart showed was checked in POST above.
   */
   let deliveryFee = 0;
   if (order.fulfillment === "delivery") {
-    const fee = deliveryFeeFor(order.zip);
-    if (fee === undefined) {
+    const d = order.delivery;
+    if (!d) {
       return NextResponse.json(
         { ok: false, error: `We don't deliver to ${order.zip} through the website, so the card was not charged. Give us a call at ${site.phone} and let's see what we can do, or choose pickup.` },
         { status: 400 },
       );
     }
-    deliveryFee = fee;
+    deliveryFee = d.fee;
   }
 
   const id = newId("wr");
   const chargeLines = [
     ...order.lines.map((l) => ({ name: l.name, qty: l.qty, each: l.each })),
     ...(order.tax > 0 ? [{ name: taxLineName, qty: 1, each: order.tax }] : []),
-    ...(deliveryFee > 0 ? [{ name: deliveryLineName(order.zip), qty: 1, each: deliveryFee }] : []),
+    ...(deliveryFee > 0 ? [{ name: deliveryLabel(order.zip, order.delivery), qty: 1, each: deliveryFee }] : []),
   ];
+  /*
+    BY THE MILE, THE KEY BELOW NAMES WHERE THE DELIVERY GOES, NOT HOW IT
+    WAS PRICED (2026-12-09). One address can be priced by the miles on one
+    try and by the zip sheet on the next, when the map lookup has a bad
+    minute in between, and the delivery line then reads differently and
+    can cost differently. With that line in the key, the retry of a charge
+    that did go through would look like a different purchase and charge
+    the card a second time. So the delivery rides in the key as its zip
+    alone. With the switch off a zip has one label and one price, and the
+    key is the one it always was.
+  */
+  const keyLines = byMileOn() && order.fulfillment === "delivery"
+    ? [...(deliveryFee > 0 ? chargeLines.slice(0, -1) : chargeLines), { name: deliveryLabel(order.zip), qty: 1 }]
+    : chargeLines;
   /* The website's fee line is the 99 cent platform fee alone since the
      2026-10-06 meeting (the shop's 3% card fee is retired; see site.ts).
      It rides to the Glazed account as app_fee_money. The browser shows the
@@ -149,7 +197,7 @@ async function paidFlow(order: PricedOrder, sourceId: string, attempt: string) {
       // A browser that sends no attempt falls back to the token itself,
       // which still folds a doubled POST into one payment.
       idempotencyKey: attempt
-        ? `web:${attempt}:${JSON.stringify(chargeLines)}:${convenienceCents}`
+        ? `web:${attempt}:${JSON.stringify(keyLines)}:${convenienceCents}`
         : `web:${sourceId}`,
     });
   } catch (err) {
@@ -199,7 +247,7 @@ async function paidFlow(order: PricedOrder, sourceId: string, attempt: string) {
     // its Subtotal agree with what the card was charged.
     const wr = toWorkroomOrder(order, id, "confirmed", payment);
     if (deliveryFee > 0) {
-      wr.lines = [...wr.lines, { slug: null, name: deliveryLineName(order.zip), qty: 1, each: deliveryFee }];
+      wr.lines = [...wr.lines, { slug: null, name: deliveryLabel(order.zip, order.delivery), qty: 1, each: deliveryFee }];
       wr.subtotal = Math.round((wr.subtotal + deliveryFee) * 100) / 100;
     }
     await getStore().createOrder(wr);

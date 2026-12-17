@@ -160,7 +160,7 @@ function asksFor(s: Awaited<ReturnType<typeof readStatus>>): Ask[] {
     },
     {
       what: "Your delivery zones and rates, confirmed.",
-      why: "Your zip sheet is the delivery fee on every order, and the counter can change it while quoting.",
+      why: "Delivery is charged by the mile from the shop, there and back, and the counter can change it while quoting. Your zip sheet is still the list of places you deliver to.",
       done: true,
     },
     {

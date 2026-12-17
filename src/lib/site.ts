@@ -105,6 +105,32 @@ export const site = {
    */
   deliveryFees: DELIVERY_FEES,
   marshallZip: "49068",
+  /**
+   * DELIVERY BY THE MILE. Katy, through Kevin, 2026-12-09: "$1.00 / mile",
+   * and "the minimum should stay". With the switch on, a delivery is priced
+   * by the driving miles from the shop door to the address (delivery-miles.ts
+   * does the sum, delivery-lookup.ts finds the miles). The zip sheet above
+   * stays as the list of places we deliver to, and as the price whenever an
+   * address cannot be found on the map, so a delivery never goes unpriced.
+   *
+   * The miles count there and back: asked one way or both ways, she said
+   * both (Kevin, 2026-12-16). ON from 2026-12-16 at her request, Marshall
+   * included (README, "Delivery by the mile").
+   */
+  deliveryByMile: {
+    /** The switch. Off, every delivery is priced by the zip sheet, as before. */
+    on: true as boolean,
+    /** Dollars for each mile driven. Hers. */
+    perMile: 1.0,
+    /** Count the drive back as well as the drive there. Hers: "both". */
+    roundTrip: true as boolean,
+    /** A flat amount every delivery starts at, before the miles. She has
+        not asked for one. */
+    baseFee: 0,
+    /** The least a delivery costs, however close: what Marshall paid on
+        the sheet. "The minimum should stay." */
+    leastFee: 8.95,
+  },
   /** Flowers subtotal a delivery order starts at (see the note above). */
   deliveryMinimums: { marshall: 45, outside: 55 },
   /** Characters on the enclosure card. What fits on the form's card panel
