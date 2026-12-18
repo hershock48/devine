@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isWorkroomAuthed } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { getStore, normalizeVariety, type Variety } from "@/lib/workroom/store";
 import { varietySeed } from "@/lib/workroom/inventory-seed";
 
@@ -13,7 +13,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const store = getStore();
   const varieties = await store.listVarieties();
   return NextResponse.json({ varieties, backend: store.backend });
@@ -25,7 +25,7 @@ const num = (v: unknown): number | null => {
 };
 
 export async function POST(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!p) return NextResponse.json({ error: "Malformed." }, { status: 400 });
 
@@ -48,7 +48,7 @@ export async function POST(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => null)) as { seed?: unknown } | null;
   if (!p?.seed) return NextResponse.json({ error: "Malformed." }, { status: 400 });
 
@@ -72,7 +72,7 @@ export async function PUT(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => ({}))) as { name?: unknown };
   const name = normalizeVariety(typeof p.name === "string" ? p.name : "");
   if (!name) return NextResponse.json({ error: "Malformed." }, { status: 400 });

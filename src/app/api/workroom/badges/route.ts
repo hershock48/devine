@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isWorkroomAuthed } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { getStore } from "@/lib/workroom/store";
 
 /**
@@ -27,7 +27,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => ({}))) as { seen?: unknown };
   if (p.seen !== "quotes") return NextResponse.json({ error: "Malformed." }, { status: 400 });
   const store = getStore();

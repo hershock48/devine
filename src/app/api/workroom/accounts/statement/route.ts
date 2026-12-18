@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isWorkroomAuthed } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { sendStatement, type StatementRow } from "@/lib/workroom/statement-mail";
 
 export const runtime = "nodejs";
@@ -8,7 +8,7 @@ const str = (v: unknown, max: number): string => (typeof v === "string" ? v.trim
 
 /** POST: the Accounts tab's statement for one account, emailed from the shop. */
 export async function POST(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!p) return NextResponse.json({ error: "Malformed." }, { status: 400 });
   const to = str(p.to, 160);

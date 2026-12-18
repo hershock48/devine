@@ -3,7 +3,7 @@ import { square, squareConfig, SquareError } from "@/lib/square/client";
 import { NextResponse } from "next/server";
 import { deliveryFeeFor, fiveDigitZip, site } from "@/lib/site";
 import { deliveryLabel } from "@/lib/delivery-miles";
-import { isWorkroomAuthed, isWorkroomOwner } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, isWorkroomOwner, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { getStore, newId, type DeliveredWhy, type OrderStatus, type WorkroomLine, type WorkroomOrder } from "@/lib/workroom/store";
 import { duplicateMessage, looksLikeDuplicate, sameDelivery } from "@/lib/workroom/duplicate";
 import { getCatalog } from "@/lib/catalog-live";
@@ -24,7 +24,7 @@ export const dynamic = "force-dynamic";
 const STATUSES: OrderStatus[] = ["hold", "new", "confirmed", "made", "out", "done", "canceled"];
 
 export async function GET(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   // The board reads its 60 days; the dashboard's year view asks for 400.
   const params = new URL(req.url).searchParams;
   const days = Math.min(400, Math.max(1, Math.round(Number(params.get("days"))) || 60));
@@ -304,7 +304,7 @@ async function freshNumber(date: string, taken: Set<string>): Promise<string> {
  * is already on the board sends that group's batch id.
  */
 export async function POST(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const raw = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!raw) return NextResponse.json({ error: "Malformed." }, { status: 400 });
   /*
@@ -464,7 +464,7 @@ export async function POST(req: Request) {
  * becomes confirmed and gets its receipt then.
  */
 export async function PUT(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const id = p && typeof p.id === "string" ? p.id : "";
   if (!p || !id) return NextResponse.json({ error: "Malformed." }, { status: 400 });
@@ -504,7 +504,7 @@ export async function PUT(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => ({}))) as {
     id?: unknown; status?: unknown; markRefunded?: unknown; unmarkPaid?: unknown; refunded?: unknown; refund?: unknown; reversePayment?: unknown; how?: unknown; reason?: unknown; deliveryFee?: unknown; uncancel?: unknown; madeBy?: unknown; takenBy?: unknown; account?: unknown;
     void?: unknown; unvoid?: unknown; by?: unknown;

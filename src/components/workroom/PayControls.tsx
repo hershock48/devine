@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ReceiptLike } from "@/lib/workroom/receipt-words";
-import { InitialsInput, field, isInitials, textButton } from "@/components/workroom/ui";
+import { InitialsInput, field, isInitials, noteSignedOut, textButton } from "@/components/workroom/ui";
 import { loadSquareSdk, type SquareCard } from "@/lib/square/web-sdk";
 import { payWord } from "@/lib/workroom/derive";
 
@@ -352,6 +352,7 @@ export default function PayControls({
             checkNumber: method === "check" ? checkNo.trim() : undefined,
           }),
         });
+        noteSignedOut(r);
         d = (await r.json().catch(() => ({}))) as typeof d;
       } catch {
         // The request may have arrived and charged. Not "did not go
@@ -450,6 +451,7 @@ export default function PayControls({
           setError("");
           try {
             const r = await fetch("/api/workroom/orders", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: orderId, unmarkPaid: true }) });
+            noteSignedOut(r);
             const d = await r.json().catch(() => null);
             if (!r.ok) setError(d?.error || "That did not save.");
             else onPaid();
@@ -715,6 +717,7 @@ export function ApplyCredit({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: target.id, method: "credit", fromId, amountCents: move }),
       });
+      noteSignedOut(r);
       const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
       if (!r.ok || !d?.ok) setError(d?.error || "The credit did not move.");
       else {
@@ -835,6 +838,7 @@ export function TakeBack({ orderId, number, payments, onDone, receipts }: { orde
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: orderId, reversePayment: { at: p.at, method: p.method, totalCents: p.totalCents }, by: by.trim().toUpperCase() }),
       });
+      noteSignedOut(r);
       const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string; squareRefund?: number } | null;
       if (!r.ok || !d?.ok) setError(d?.error || "That did not change.");
       else {

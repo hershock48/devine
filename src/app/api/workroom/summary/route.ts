@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { saleInstantMs } from "@/lib/workroom/derive";
-import { isWorkroomAuthed, isWorkroomOwner } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, isWorkroomOwner, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { square, type SquareConfig } from "@/lib/square/client";
 import { resolveSquare } from "@/lib/square/oauth";
 import { getStore } from "@/lib/workroom/store";
@@ -129,7 +129,7 @@ const num = (v: string | null): number | null => {
 };
 
 export async function GET(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   // The register's money is owner-tier (Kevin, 2026-09-02). Gated at the
   // data, not only the screen, so a staff cookie cannot read takings by
   // calling the endpoint directly.
