@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { site } from "@/lib/site";
 import { balanceCents, collectedCents, grossPaidCents, isDeliveryLine, isTaxLine, owedNowCents, paidByHandOnly, paidInParts, payWord, refundedCents, squareMoney, zipFeeCentsToAppend, refundableCents, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
-import { field, money, phoneKey, textButton, MemoryWarning, PinGate, RemoveDuplicate, SIGNED_OUT_NOTE, useSignedOut } from "@/components/workroom/ui";
+import { field, money, phoneKey, textButton, MemoryWarning, PinGate, RemoveDuplicate, SIGNED_IN_EVENT } from "@/components/workroom/ui";
 import PayControls, { ApplyCredit, ReversedNote, TakeBack, parseDollars } from "@/components/workroom/PayControls";
 import { receiptWord, receiptsWord, type ReceiptLike } from "@/lib/workroom/receipt-words";
 
@@ -349,9 +349,10 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
 
 export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) {
   const [authed, setAuthed] = useState(initialAuthed);
-  /** Turned to the PIN screen by a lapsed sign-in, not opened signed out:
-      the gate then says why (SIGNED_OUT_NOTE). */
-  const [lapsed, setLapsed] = useState(false);
+  /** Which refresh is the newest. A refresh started before a payment can
+      answer after the one started by it; the older answer is dropped, so
+      a balance never rolls back to before the money came in. */
+  const pullSeq = useRef(0);
   const [orders, setOrders] = useState<Order[]>([]);
   const [backend, setBackend] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -373,13 +374,14 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
   const [error, setError] = useState("");
 
   const pull = useCallback(async () => {
+    const mine = ++pullSeq.current;
     const r = await fetch("/api/workroom/orders?account=1&days=400", { cache: "no-store" });
-    if (r.status === 401) {
-      setAuthed(false);
-      setLapsed(true);
-      return;
-    }
+    // A lapsed sign-in leaves the tab where it is: the "sign in again" box
+    // (ui.tsx SignInAgain) comes up over it, and an open pay pane keeps
+    // what was typed in it.
+    if (r.status === 401) return;
     const d = (await r.json()) as { orders?: Order[]; backend?: string; error?: string };
+    if (mine !== pullSeq.current) return;
     if (!r.ok) {
       setError(d.error || "The accounts did not load.");
       return;
@@ -398,29 +400,28 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
      tab answered "Locked."). The tab loaded once and never asked again, so
      a screen left open past the 18-hour sign-in kept its buttons and its
      balances from the day before. Now it asks every minute and the moment
-     the tab is looked at again: a lapsed sign-in turns it into the PIN
-     screen before anyone records money, and the balances are today's, so
-     a payment someone else took is not taken twice. */
+     the tab is looked at again: a lapsed sign-in brings up the "sign in
+     again" box before anyone records money, and the balances are today's,
+     so a payment someone else took is not taken twice. */
   useEffect(() => {
     if (!authed) return;
     const again = () => {
       if (document.visibilityState === "visible") pull().catch(() => {});
     };
+    // And at once after a sign-in from the "sign in again" box, so the tab
+    // is never left on a refresh that answered "signed out".
+    const signedIn = () => pull().catch(() => {});
     const t = setInterval(again, 60_000);
     document.addEventListener("visibilitychange", again);
     window.addEventListener("focus", again);
+    window.addEventListener(SIGNED_IN_EVENT, signedIn);
     return () => {
       clearInterval(t);
       document.removeEventListener("visibilitychange", again);
       window.removeEventListener("focus", again);
+      window.removeEventListener(SIGNED_IN_EVENT, signedIn);
     };
   }, [authed, pull]);
-  useSignedOut(
-    useCallback(() => {
-      setAuthed(false);
-      setLapsed(true);
-    }, []),
-  );
 
   const accounts = useMemo(() => groupAccounts(orders), [orders]);
   const shown = useMemo(() => {
@@ -546,17 +547,7 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
     return (
       <>
         <h1>Accounts</h1>
-        {lapsed && (
-          <p role="status" style={{ margin: "8px 0 0", fontSize: 15.5, fontWeight: 600, maxWidth: 520 }}>
-            {SIGNED_OUT_NOTE}
-          </p>
-        )}
-        <PinGate
-          onAuthed={() => {
-            setLapsed(false);
-            setAuthed(true);
-          }}
-        />
+        <PinGate onAuthed={() => setAuthed(true)} />
       </>
     );
   }

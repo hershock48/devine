@@ -131,7 +131,7 @@ export default function Products({ initialAuthed, initialOwner }: { initialAuthe
           Prices and the shop&rsquo;s catalog live here, so this one screen asks for the owner&rsquo;s PIN. Everything else
           in the workroom is open as usual.
         </p>
-        <PinGate
+        <PinGate ownerGate
           onAuthed={(info) => {
             if (info?.owner) {
               setOwner(true);

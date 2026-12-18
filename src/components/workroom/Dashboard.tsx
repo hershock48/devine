@@ -982,7 +982,7 @@ export default function Dashboard({ initialAuthed, initialOwner }: { initialAuth
           Takings, margins and averages live here, so this one screen asks for the owner&rsquo;s PIN.
           Everything else in the workroom is open as usual.
         </p>
-        <PinGate
+        <PinGate ownerGate
           onAuthed={(info) => {
             if (info?.owner) {
               setOwner(true);

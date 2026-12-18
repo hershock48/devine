@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import WorkroomChrome from "@/components/workroom/Chrome";
+import { isWorkroomAuthed, isWorkroomOwner } from "@/lib/workroom/auth";
 
 /**
  * The workroom's shell: none of the shop's marketing chrome, all of its
@@ -15,10 +16,13 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default function WorkroomLayout({ children }: { children: React.ReactNode }) {
+export default async function WorkroomLayout({ children }: { children: React.ReactNode }) {
+  // Whether this page opened signed in: the "sign in again" box only
+  // comes up after a sign-in, never over a page's own PIN screen.
+  const [authed, owner] = await Promise.all([isWorkroomAuthed(), isWorkroomOwner()]);
   return (
     <>
-      <WorkroomChrome />
+      <WorkroomChrome initialAuthed={authed} initialOwner={owner} />
       <main id="main" className="section wr-main" style={{ paddingTop: "calc(var(--u) * 4)" }}>
         <div className="wrap" style={{ maxWidth: 1080 }}>{children}</div>
       </main>
