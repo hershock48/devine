@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { site } from "@/lib/site";
+import { SignInAgain } from "@/components/workroom/ui";
 
 /**
  * THE WORKROOM'S HEADER. One place, every page.
@@ -39,7 +40,7 @@ const TABS = [
   { href: "/workroom/accounts", label: "Accounts" },
 ];
 
-export default function WorkroomChrome() {
+export default function WorkroomChrome({ initialAuthed }: { initialAuthed: boolean }) {
   const path = usePathname() || "/workroom";
 
   /* The Quotes tab's count of web-seeded quotes nobody has opened, so a
@@ -79,6 +80,7 @@ export default function WorkroomChrome() {
 
   return (
     <header className="wr-chrome">
+      <SignInAgain initialAuthed={initialAuthed} />
       <div className="wr-chrome-in">
         {/* The brand is the way home: everyone expects the top-left mark to
             go somewhere, and here somewhere is the board (Kevin's ask,

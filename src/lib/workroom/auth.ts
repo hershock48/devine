@@ -21,9 +21,12 @@ import { cookies } from "next/headers";
 export const WORKROOM_COOKIE = "devine_workroom";
 /** WHAT A LAPSED SIGN-IN SAYS (Katy, 2026-12-18: an on-account payment
     answered just "Locked." and nobody knew what that meant). Every route
-    checks the sign-in before it reads or writes anything, so "nothing was
-    saved" is true wherever this is returned. */
-export const LOCKED_ERROR = "Signed out: the workroom sign-in lasts 18 hours. Nothing was saved. Reload the page and enter the PIN again.";
+    checks the sign-in before it reads or writes anything, so this one step
+    did not happen; an earlier step may have (a quick sale is on the board
+    before its card is taken). Not "reload": a reload throws away whatever
+    is typed on the screen, and the workroom asks for the PIN in place
+    (ui.tsx SignInAgain). */
+export const LOCKED_ERROR = "Signed out: the workroom sign-in lasts 18 hours, so this did not go through. Enter the PIN when the screen asks, then try it again.";
 const COOKIE = WORKROOM_COOKIE;
 /** Local development only. See workroomPin(). */
 const PIN_FALLBACK = "0830";
