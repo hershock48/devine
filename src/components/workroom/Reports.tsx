@@ -626,7 +626,7 @@ export default function Reports({ initialAuthed, initialOwner }: { initialAuthed
           <p className="lede" style={{ margin: "4px 0 10px" }}>
             {view === "customers" ? "Who the customers are and what they spend" : "A month’s takings"} {view === "customers" ? "is" : "are"} the owner&rsquo;s to read: this sheet asks for the owner&rsquo;s PIN. The end-of-day sheet is open to everyone.
           </p>
-          <PinGate
+          <PinGate ownerGate
             onAuthed={(info) => {
               if (info?.owner) {
                 setOwner(true);

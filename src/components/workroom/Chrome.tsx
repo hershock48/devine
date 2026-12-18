@@ -40,7 +40,7 @@ const TABS = [
   { href: "/workroom/accounts", label: "Accounts" },
 ];
 
-export default function WorkroomChrome({ initialAuthed }: { initialAuthed: boolean }) {
+export default function WorkroomChrome({ initialAuthed, initialOwner }: { initialAuthed: boolean; initialOwner: boolean }) {
   const path = usePathname() || "/workroom";
 
   /* The Quotes tab's count of web-seeded quotes nobody has opened, so a
@@ -80,7 +80,7 @@ export default function WorkroomChrome({ initialAuthed }: { initialAuthed: boole
 
   return (
     <header className="wr-chrome">
-      <SignInAgain initialAuthed={initialAuthed} />
+      <SignInAgain initialAuthed={initialAuthed} initialOwner={initialOwner} />
       <div className="wr-chrome-in">
         {/* The brand is the way home: everyone expects the top-left mark to
             go somewhere, and here somewhere is the board (Kevin's ask,

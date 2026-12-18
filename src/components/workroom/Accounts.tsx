@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { site } from "@/lib/site";
 import { balanceCents, collectedCents, grossPaidCents, isDeliveryLine, isTaxLine, owedNowCents, paidByHandOnly, paidInParts, payWord, refundedCents, squareMoney, zipFeeCentsToAppend, refundableCents, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
-import { field, money, phoneKey, textButton, MemoryWarning, PinGate, RemoveDuplicate } from "@/components/workroom/ui";
+import { field, money, phoneKey, textButton, MemoryWarning, PinGate, RemoveDuplicate, SIGNED_IN_EVENT } from "@/components/workroom/ui";
 import PayControls, { ApplyCredit, ReversedNote, TakeBack, parseDollars } from "@/components/workroom/PayControls";
 import { receiptWord, receiptsWord, type ReceiptLike } from "@/lib/workroom/receipt-words";
 
@@ -408,13 +408,18 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
     const again = () => {
       if (document.visibilityState === "visible") pull().catch(() => {});
     };
+    // And at once after a sign-in from the "sign in again" box, so the tab
+    // is never left on a refresh that answered "signed out".
+    const signedIn = () => pull().catch(() => {});
     const t = setInterval(again, 60_000);
     document.addEventListener("visibilitychange", again);
     window.addEventListener("focus", again);
+    window.addEventListener(SIGNED_IN_EVENT, signedIn);
     return () => {
       clearInterval(t);
       document.removeEventListener("visibilitychange", again);
       window.removeEventListener("focus", again);
+      window.removeEventListener(SIGNED_IN_EVENT, signedIn);
     };
   }, [authed, pull]);
 

@@ -333,7 +333,18 @@ export function VarietyGate({
 /** The PIN gate. One field, big enough to tap with a thumb. The callback
     receives what the login said, so a screen that cares about the owner
     tier can read `info.owner`; every other caller ignores the argument. */
-export function PinGate({ onAuthed, autoFocus = false }: { onAuthed: (info?: { owner?: boolean }) => void; autoFocus?: boolean }) {
+export function PinGate({
+  onAuthed,
+  autoFocus = false,
+  ownerGate = false,
+}: {
+  onAuthed: (info?: { owner?: boolean }) => void;
+  autoFocus?: boolean;
+  /** A gate in front of an owner-only screen: a staff sign-in made
+      somewhere else on the page (the "sign in again" box) is not for it,
+      so it neither opens nor scolds "that is the staff PIN". */
+  ownerGate?: boolean;
+}) {
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
   /* ONE SIGN-IN OPENS EVERY GATE ON THE PAGE (2026-12-18). The "sign in
@@ -344,15 +355,21 @@ export function PinGate({ onAuthed, autoFocus = false }: { onAuthed: (info?: { o
   useEffect(() => {
     onAuthedRef.current = onAuthed;
   }, [onAuthed]);
+  /** True while this gate's own sign-in is being announced. */
+  const mine = useRef(false);
   useEffect(() => {
     const heard = (e: Event) => {
+      const detail = (e as CustomEvent<{ owner?: boolean }>).detail ?? {};
+      const fromHere = mine.current;
+      mine.current = false;
+      if (ownerGate && !fromHere && !detail.owner) return;
       setPin("");
       setError("");
-      onAuthedRef.current((e as CustomEvent<{ owner?: boolean }>).detail ?? {});
+      onAuthedRef.current(detail);
     };
     window.addEventListener(SIGNED_IN_EVENT, heard);
     return () => window.removeEventListener(SIGNED_IN_EVENT, heard);
-  }, []);
+  }, [ownerGate]);
 
   async function login(e: React.FormEvent) {
     e.preventDefault();
@@ -375,6 +392,7 @@ export function PinGate({ onAuthed, autoFocus = false }: { onAuthed: (info?: { o
     // Every gate on the page hears this, this one included (the listener
     // above runs onAuthed); a locked page was served no catalog, so the
     // catalog provider fetches it now too (CatalogContext).
+    mine.current = true;
     window.dispatchEvent(new CustomEvent(SIGNED_IN_EVENT, { detail: { owner: !!d?.owner } }));
   }
 
@@ -468,12 +486,29 @@ export function RemoveDuplicate({ number, onRemove }: { number: string; onRemove
  * again. Before any sign-in the page's own PIN screen is the way in, so
  * the box stays down (`armed`).
  */
-export function SignInAgain({ initialAuthed }: { initialAuthed: boolean }) {
+export function SignInAgain({ initialAuthed, initialOwner }: { initialAuthed: boolean; initialOwner: boolean }) {
   const [armed, setArmed] = useState(initialAuthed);
   const [open, setOpen] = useState(false);
   const armedRef = useRef(initialAuthed);
+  const openRef = useRef(false);
+  /** Whether the page was signed in with the owner's PIN. */
+  const ownerRef = useRef(initialOwner);
   useEffect(() => {
-    const signedIn = () => {
+    openRef.current = open;
+  }, [open]);
+  useEffect(() => {
+    const signedIn = (e: Event) => {
+      const owner = !!(e as CustomEvent<{ owner?: boolean }>).detail?.owner;
+      // The owner's sign-in lapsed and the staff PIN was typed in the box,
+      // on a screen that is the owner's: the page underneath still shows
+      // the owner's figures. Load it again, so it puts up its own owner
+      // PIN screen instead of showing them to a staff sign-in.
+      const ownerScreen = /^\/workroom\/(dashboard|products|reports)(\/|$)/.test(window.location.pathname);
+      if (openRef.current && ownerRef.current && !owner && ownerScreen) {
+        window.location.reload();
+        return;
+      }
+      ownerRef.current = owner;
       armedRef.current = true;
       setArmed(true);
       setOpen(false);
@@ -491,22 +526,40 @@ export function SignInAgain({ initialAuthed }: { initialAuthed: boolean }) {
         return false;
       }
     };
-    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const wrapped = async (input: RequestInfo | URL, init?: RequestInit) => {
       const r = await original(input, init);
       if (r.status === 401 && armedRef.current && watched(input)) setOpen(true);
       return r;
     };
+    window.fetch = wrapped;
     return () => {
-      window.fetch = original;
+      // Only if nothing has wrapped fetch since: never undo someone else's.
+      if (window.fetch === wrapped) window.fetch = original;
       window.removeEventListener(SIGNED_IN_EVENT, signedIn);
     };
   }, []);
+  /** Tab stays inside the box: behind it, every button would fail again. */
+  const keepFocus = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Tab") return;
+    const all = [...e.currentTarget.querySelectorAll<HTMLElement>("input, button")].filter((el) => !el.hasAttribute("disabled"));
+    if (all.length === 0) return;
+    const first = all[0];
+    const last = all[all.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
   if (!armed || !open) return null;
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="sign-in-again"
+      onKeyDown={keepFocus}
       style={{ position: "fixed", inset: 0, zIndex: 100, background: "rgba(20, 16, 12, 0.55)", display: "grid", placeItems: "center", padding: 16 }}
     >
       <div className="panel" style={{ background: "var(--paper)", maxWidth: 440, width: "100%", padding: 22, boxShadow: "0 12px 40px rgba(0,0,0,0.25)" }}>
