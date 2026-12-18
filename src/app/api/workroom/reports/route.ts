@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isWorkroomAuthed } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { HISTORY_DAYS } from "@/lib/workroom/derive";
 import { REPORT_MAX_ROWS, REPORT_PAGE_ROWS } from "@/lib/workroom/report-rows";
 import { getStore, type PageMark } from "@/lib/workroom/store";
@@ -41,7 +41,7 @@ function readCursor(raw: string | null): { seen: number; mark: PageMark | null }
 }
 
 export async function GET(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const params = new URL(req.url).searchParams;
   const days = Math.min(HISTORY_DAYS, Math.max(1, Math.round(Number(params.get("days"))) || HISTORY_DAYS));
   const cursor = readCursor(params.get("after"));

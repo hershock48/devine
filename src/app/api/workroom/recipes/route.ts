@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isWorkroomAuthed } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { getStore, normalizeVariety, type Recipe } from "@/lib/workroom/store";
 import { getCatalog } from "@/lib/catalog-live";
 
@@ -14,7 +14,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function PUT(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!p) return NextResponse.json({ error: "Malformed." }, { status: 400 });
 

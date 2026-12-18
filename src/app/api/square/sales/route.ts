@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isWorkroomAuthed } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { getStore } from "@/lib/workroom/store";
 
 /**
@@ -12,7 +12,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const store = getStore();
   const sales = await store.listSquareSales(30);
   return NextResponse.json({ sales, backend: store.backend });

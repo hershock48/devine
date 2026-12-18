@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isWorkroomAuthedOrHeader } from "@/lib/workroom/auth";
+import { isWorkroomAuthedOrHeader, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { resolveSquare } from "@/lib/square/oauth";
 import { syncCatalogToSquare } from "@/lib/square/sync";
 import { getStore } from "@/lib/workroom/store";
@@ -18,7 +18,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
-  if (!(await isWorkroomAuthedOrHeader(req))) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthedOrHeader(req))) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const cfg = await resolveSquare();
   const store = getStore();
   const sales = await store.listSquareSales(7).catch(() => []);
@@ -47,7 +47,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  if (!(await isWorkroomAuthedOrHeader(req))) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthedOrHeader(req))) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const cfg = await resolveSquare();
   if (!cfg) {
     return NextResponse.json(

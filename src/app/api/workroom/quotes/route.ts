@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isWorkroomAuthed } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { getStore, newId, normalizeVariety, type Quote, type QuotePiece } from "@/lib/workroom/store";
 import { QUOTE_TEMPLATES, QUOTE_DEFAULTS } from "@/lib/workroom/quote-templates";
 
@@ -16,7 +16,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const store = getStore();
   const id = new URL(req.url).searchParams.get("id");
 
@@ -40,7 +40,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => ({}))) as { kind?: unknown };
   const kind = p.kind === "funeral" ? "funeral" : "wedding";
   const now = Date.now();
@@ -76,7 +76,7 @@ const num = (v: unknown, max: number): number => {
 };
 
 export async function PUT(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!p || typeof p.id !== "string") return NextResponse.json({ error: "Malformed." }, { status: 400 });
 
@@ -156,7 +156,7 @@ export async function PUT(req: Request) {
  * list; it is put away. PATCH { id, archived: true | false }.
  */
 export async function PATCH(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => ({}))) as { id?: unknown; archived?: unknown };
   if (typeof p.id !== "string" || !p.id || typeof p.archived !== "boolean") {
     return NextResponse.json({ error: "Malformed." }, { status: 400 });
@@ -171,7 +171,7 @@ export async function PATCH(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => ({}))) as { id?: unknown };
   if (typeof p.id !== "string" || !p.id) return NextResponse.json({ error: "Malformed." }, { status: 400 });
   await getStore().deleteQuote(p.id);

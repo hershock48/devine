@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { balanceCents, collectedCents, isTaxLine, taxLineName, ticketWithZipFee } from "@/lib/workroom/derive";
-import { isWorkroomAuthed } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { resolveSquare } from "@/lib/square/oauth";
 import { chargeBoardOrder, isIdempotencyReuse, isPaymentUnsure } from "@/lib/square/payments";
 import { getStore, type OrderPayment, type WorkroomLine, type WorkroomOrder } from "@/lib/workroom/store";
@@ -57,7 +57,7 @@ const BARE_CHECK_AGAIN = (n: string) => `A check with no number was recorded on 
 const OVER_LIMIT_CENTS = 500_000;
 
 export async function POST(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
 
   let raw: unknown;
   try {

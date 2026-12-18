@@ -6,7 +6,7 @@ import { useProducts } from "@/components/CatalogContext";
 import { occasions } from "@/lib/occasions";
 import { deliveryFeeFor, deliveryMinimumFor, fiveDigitZip, site } from "@/lib/site";
 import { byMileOn, isMileLine, milesWords } from "@/lib/delivery-miles";
-import { INITIALS_ERROR, InitialsInput, field, isInitials, labelText, money, phoneKey, radio, textButton, todayISO, MemoryWarning, PinGate, RemoveDuplicate } from "@/components/workroom/ui";
+import { INITIALS_ERROR, InitialsInput, field, isInitials, labelText, money, phoneKey, radio, textButton, todayISO, MemoryWarning, PinGate, RemoveDuplicate, SIGNED_OUT_NOTE, useSignedOut } from "@/components/workroom/ui";
 import { balanceCents, clock12, collectedCents, grossPaidCents, HISTORY_DAYS, isDeliveryLine, isTaxLine, normalizeVariety, owedNowCents, paidByHandOnly, paidInParts, payWord, printPaperFor, refundableCents, refundedCents, squareMoney, taxFor, waitingToPrint, zipFeeCentsToAppend, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
 import PayControls, { ApplyCredit, CashTendered, ReversedNote, TakeBack, changeFor } from "@/components/workroom/PayControls";
 import RefundControl from "@/components/workroom/Refund";
@@ -311,6 +311,16 @@ function CardCredit({ o }: { o: Order }) {
 
 export default function Board({ initialAuthed }: { initialAuthed: boolean }) {
   const [authed, setAuthed] = useState(initialAuthed);
+  /** Turned to the PIN screen by a lapsed sign-in (SIGNED_OUT_NOTE says why). */
+  const [lapsed, setLapsed] = useState(false);
+  // A pay pane or quick sale that met a lapsed sign-in turns the board
+  // into the PIN screen at once, not at the next 30-second poll.
+  useSignedOut(
+    useCallback(() => {
+      setAuthed(false);
+      setLapsed(true);
+    }, []),
+  );
   const [orders, setOrders] = useState<Order[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [backend, setBackend] = useState<string | null>(null);
@@ -424,6 +434,7 @@ export default function Board({ initialAuthed }: { initialAuthed: boolean }) {
     const r = await fetch("/api/workroom/orders", { cache: "no-store" });
     if (r.status === 401) {
       setAuthed(false);
+      setLapsed(true);
       return;
     }
     const d = await r.json();
@@ -685,7 +696,17 @@ export default function Board({ initialAuthed }: { initialAuthed: boolean }) {
     return (
       <>
         <h1>Orders</h1>
-        <PinGate onAuthed={() => pull().catch(() => {})} />
+        {lapsed && (
+          <p role="status" style={{ margin: "8px 0 0", fontSize: 15.5, fontWeight: 600, maxWidth: 520 }}>
+            {SIGNED_OUT_NOTE}
+          </p>
+        )}
+        <PinGate
+          onAuthed={() => {
+            setLapsed(false);
+            pull().catch(() => {});
+          }}
+        />
       </>
     );
   }

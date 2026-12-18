@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isWorkroomAuthed, isWorkroomOwner } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, isWorkroomOwner, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { getStore } from "@/lib/workroom/store";
 import { parseIris } from "@/lib/workroom/iris";
 
@@ -19,7 +19,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const url = new URL(req.url);
   const q = (url.searchParams.get("q") ?? "").trim().slice(0, 80);
   const kind = url.searchParams.get("kind") === "recipient" ? "recipient" : "customer";
@@ -30,7 +30,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   if (!(await isWorkroomOwner())) return NextResponse.json({ error: "Owner PIN only: this loads customer details." }, { status: 403 });
   let text = "";
   try {

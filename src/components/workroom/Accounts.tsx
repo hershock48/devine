@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { site } from "@/lib/site";
 import { balanceCents, collectedCents, grossPaidCents, isDeliveryLine, isTaxLine, owedNowCents, paidByHandOnly, paidInParts, payWord, refundedCents, squareMoney, zipFeeCentsToAppend, refundableCents, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
-import { field, money, phoneKey, textButton, MemoryWarning, PinGate, RemoveDuplicate } from "@/components/workroom/ui";
+import { field, money, phoneKey, textButton, MemoryWarning, PinGate, RemoveDuplicate, SIGNED_OUT_NOTE, useSignedOut } from "@/components/workroom/ui";
 import PayControls, { ApplyCredit, ReversedNote, TakeBack, parseDollars } from "@/components/workroom/PayControls";
 import { receiptWord, receiptsWord, type ReceiptLike } from "@/lib/workroom/receipt-words";
 
@@ -349,6 +349,9 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
 
 export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) {
   const [authed, setAuthed] = useState(initialAuthed);
+  /** Turned to the PIN screen by a lapsed sign-in, not opened signed out:
+      the gate then says why (SIGNED_OUT_NOTE). */
+  const [lapsed, setLapsed] = useState(false);
   const [orders, setOrders] = useState<Order[]>([]);
   const [backend, setBackend] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -373,6 +376,7 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
     const r = await fetch("/api/workroom/orders?account=1&days=400", { cache: "no-store" });
     if (r.status === 401) {
       setAuthed(false);
+      setLapsed(true);
       return;
     }
     const d = (await r.json()) as { orders?: Order[]; backend?: string; error?: string };
@@ -390,6 +394,33 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
     if (!authed) return;
     pull().catch(() => setError("The accounts did not load."));
   }, [authed, pull]);
+  /* STILL SIGNED IN, STILL CURRENT (Katy, 2026-12-18: a payment on this
+     tab answered "Locked."). The tab loaded once and never asked again, so
+     a screen left open past the 18-hour sign-in kept its buttons and its
+     balances from the day before. Now it asks every minute and the moment
+     the tab is looked at again: a lapsed sign-in turns it into the PIN
+     screen before anyone records money, and the balances are today's, so
+     a payment someone else took is not taken twice. */
+  useEffect(() => {
+    if (!authed) return;
+    const again = () => {
+      if (document.visibilityState === "visible") pull().catch(() => {});
+    };
+    const t = setInterval(again, 60_000);
+    document.addEventListener("visibilitychange", again);
+    window.addEventListener("focus", again);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", again);
+      window.removeEventListener("focus", again);
+    };
+  }, [authed, pull]);
+  useSignedOut(
+    useCallback(() => {
+      setAuthed(false);
+      setLapsed(true);
+    }, []),
+  );
 
   const accounts = useMemo(() => groupAccounts(orders), [orders]);
   const shown = useMemo(() => {
@@ -515,7 +546,17 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
     return (
       <>
         <h1>Accounts</h1>
-        <PinGate onAuthed={() => setAuthed(true)} />
+        {lapsed && (
+          <p role="status" style={{ margin: "8px 0 0", fontSize: 15.5, fontWeight: 600, maxWidth: 520 }}>
+            {SIGNED_OUT_NOTE}
+          </p>
+        )}
+        <PinGate
+          onAuthed={() => {
+            setLapsed(false);
+            setAuthed(true);
+          }}
+        />
       </>
     );
   }

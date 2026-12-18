@@ -14,6 +14,27 @@ import { isoDate, normalizeVariety } from "@/lib/workroom/derive";
 import { cleanInitials, INITIALS_ERROR, isInitials } from "@/lib/workroom/initials";
 export { INITIALS_ERROR, isInitials } from "@/lib/workroom/initials";
 
+/**
+ * THE SIGN-IN LAPSED (Katy, 2026-12-18). The sign-in cookie lasts 18
+ * hours, and a screen left open past that still shows its buttons; the
+ * first tap then came back "Locked." with no way forward. Now an answer of
+ * 401 from any action is announced to the page, which turns into the PIN
+ * screen with this note, so the person signs in again and carries on.
+ */
+export const SIGNED_OUT_EVENT = "devine:signed-out";
+export const SIGNED_OUT_NOTE = "Signed out: the workroom sign-in lasts 18 hours. Enter the PIN to carry on. Nothing you were doing was saved.";
+/** Call with any workroom response: a 401 tells the page to ask for the PIN. */
+export function noteSignedOut(r: Response): void {
+  if (r.status === 401) window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+}
+/** A page's way to hear it. */
+export function useSignedOut(onSignedOut: () => void): void {
+  useEffect(() => {
+    window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+  }, [onSignedOut]);
+}
+
 export const field: React.CSSProperties = {
   width: "100%",
   padding: "10px 12px",

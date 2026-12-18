@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isWorkroomAuthed } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { paymentKey, sendReceiptsFor } from "@/lib/workroom/payment-receipt";
 import { getStore } from "@/lib/workroom/store";
 import { ownEmail } from "@/lib/workroom/account-email";
@@ -15,7 +15,7 @@ import { ownEmail } from "@/lib/workroom/account-email";
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const p = (await req.json().catch(() => null)) as { id?: unknown } | null;
   const id = typeof p?.id === "string" ? p.id : "";
   if (!id) return NextResponse.json({ error: "Malformed." }, { status: 400 });

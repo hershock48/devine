@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isWorkroomAuthed } from "@/lib/workroom/auth";
+import { isWorkroomAuthed, LOCKED_ERROR } from "@/lib/workroom/auth";
 import { getStore, type DrawerCount } from "@/lib/workroom/store";
 
 /**
@@ -19,7 +19,7 @@ const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2
 const cents = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 100_000_000 ? v : null);
 
 export async function GET(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   const day = new URL(req.url).searchParams.get("day");
   if (!isDay(day)) return NextResponse.json({ error: "Which day?" }, { status: 400 });
   // `prev` is the newest count before this day: its "left in the drawer"
@@ -29,7 +29,7 @@ export async function GET(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: "Locked." }, { status: 401 });
+  if (!(await isWorkroomAuthed())) return NextResponse.json({ error: LOCKED_ERROR }, { status: 401 });
   let raw: unknown;
   try {
     raw = await req.json();
