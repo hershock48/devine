@@ -279,10 +279,16 @@ const RECIPIENT_PHONE_ERROR = "A delivery needs the recipient's phone number, fo
     The state is the form's to ask for: a screen left open since before
     the rule has no box for it, and must still be able to save. */
 const needsSenderAddress = (f: { billTo?: { street: string; town: string; zip: string } | null }) => !f.billTo || !f.billTo.street || !f.billTo.town || !f.billTo.zip;
-/* Only a screen left open since before the rule ever reads this (the new
-   form checks first), so it says how to finish on THAT form, where the
-   address sits behind a tick box, without losing what was typed. */
+/* For a NEW write-up, only a screen left open since before the rule ever
+   reads this (the new form checks first), so it says how to finish on
+   THAT form, where the address sits behind a tick box, without losing
+   what was typed. */
 const SENDER_ADDRESS_ERROR = "This order needs the sender's address. On this screen, tick \"The bill goes to a different address\" under Account and tax, fill in the street, town and zip, and save again. Refresh the page afterward to get the new form.";
+/* An EDIT that would take the address off, or leave it short. The new
+   form reaches this too: a screen opened on an order before another
+   screen added its address saves from what it saw, with the boxes blank.
+   Either way the answer is to look at the order as it stands. */
+const SENDER_ADDRESS_KEEP_ERROR = "This order has a sender's address, and this save would leave it without a street, town or zip. Refresh the page to see the order as it stands, then make your change again.";
 
 /** A DV- number nobody on the board has. Same shape as the email tickets,
     P for phone so the two streams cannot collide. A thousand values per
@@ -506,7 +512,7 @@ export async function PUT(req: Request) {
   const parsed = await parseBody(p, undefined, lock);
   if ("error" in parsed) return NextResponse.json({ error: parsed.error }, { status: 400 });
   if (needsRecipientPhone(parsed.fields) && !needsRecipientPhone(existing)) return NextResponse.json({ error: RECIPIENT_PHONE_ERROR }, { status: 400 });
-  if (needsSenderAddress(parsed.fields) && !needsSenderAddress(existing)) return NextResponse.json({ error: SENDER_ADDRESS_ERROR }, { status: 400 });
+  if (needsSenderAddress(parsed.fields) && !needsSenderAddress(existing)) return NextResponse.json({ error: SENDER_ADDRESS_KEEP_ERROR }, { status: 400 });
   // Hold is for a ticket nobody has made or paid yet; anywhere else the
   // status stays where it is.
   const canHold = !existing.payment && ["hold", "new", "confirmed"].includes(existing.status);

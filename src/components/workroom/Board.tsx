@@ -3445,7 +3445,27 @@ function PhoneOrderForm({
   /** WHERE THE BILL GOES (same day: "need to add billing address for
       customer"), when it is not where the flowers go. Printed on the
       invoice; a returning customer's comes along with the rest of WHO. */
-  const [billTo, setBillTo] = useState<BillTo>(seed?.billTo ? { ...NO_BILL, ...seed.billTo } : NO_BILL);
+  // Another order on the same card reads a missing state off the zip, as
+  // a picked customer's does; an edit shows the order as it was saved.
+  const [billTo, setBillTo] = useState<BillTo>(seed?.billTo ? { ...NO_BILL, ...seed.billTo, state: seed.billTo.state || (editing ? "" : stateFromZip(seed.billTo.zip)) } : NO_BILL);
+  /** The address the last pick filled in, when it filled one. Now that the
+      address is asked for on every write-up, it is often typed by hand
+      before a name is corrected or a suggestion is tapped; only the
+      picked customer's own address is ever cleared, never typing. */
+  const pickedBill = useRef<BillTo | null>(null);
+  const stillPickedBill = () => !!pickedBill.current && sameBill(billTo, pickedBill.current);
+  /** A different customer typed over a picked one. */
+  const letGoOfPickedBill = () => {
+    if (stillPickedBill()) setBillTo(NO_BILL);
+    pickedBill.current = null;
+  };
+  /** A suggestion tapped: its address when it has one; with none, what is
+      typed stays (the last pick's own address still goes). */
+  const takePickedBill = (fill: BillTo | null) => {
+    if (fill) setBillTo(fill);
+    else if (stillPickedBill()) setBillTo(NO_BILL);
+    pickedBill.current = fill;
+  };
   /** The orders on this write-up, one or more. */
   const [stops, setStops] = useState<Stop[]>(() => [
     editing ? stopFromOrder(editing) : addTo ? blankStop(carryOver(stopFromOrder(addTo))) : blankStop(),
@@ -3623,7 +3643,7 @@ function PhoneOrderForm({
               // be sticky.
               // A different customer typed over a picked one: the picked
               // one's billing address does not ride along.
-              if (picked) setBillTo(NO_BILL);
+              if (picked) letGoOfPickedBill();
               setPicked(null);
               setTyped((t) => ({ ...t, name: true }));
             }}
@@ -3651,7 +3671,7 @@ function PhoneOrderForm({
               setPhone(e.target.value);
               // A different customer typed over a picked one: the picked
               // one's billing address does not ride along.
-              if (picked) setBillTo(NO_BILL);
+              if (picked) letGoOfPickedBill();
               setPicked(null);
               setTyped((t) => ({ ...t, phone: true }));
             }}
@@ -3742,7 +3762,7 @@ function PhoneOrderForm({
                   setEmail(f.email);
                   // The customer file's address is their own: where a bill goes.
                   const fileBill = f.street ? { street: [f.street, f.street2].filter(Boolean).join(", "), town: f.town, zip: f.zip } : null;
-                  setBillTo(fileBill ? { ...NO_BILL, ...fileBill, state: stateFromZip(fileBill.zip) } : NO_BILL);
+                  takePickedBill(fileBill ? { ...NO_BILL, ...fileBill, state: stateFromZip(fileBill.zip) } : null);
                 }}
                 style={chipDashed}
               >
@@ -3772,7 +3792,7 @@ function PhoneOrderForm({
                   // Their billing address, from the newest order that has one.
                   const pk = phoneKey(c.phone);
                   const bill = c.billTo ?? contacts.filter((x) => x.billTo && pk && phoneKey(x.phone) === pk).sort((x, y) => y.createdAt - x.createdAt)[0]?.billTo;
-                  setBillTo(bill ? { ...NO_BILL, ...bill, state: bill.state || stateFromZip(bill.zip) } : NO_BILL);
+                  takePickedBill(bill ? { ...NO_BILL, ...bill, state: bill.state || stateFromZip(bill.zip) } : null);
                 }}
                 style={chipSolid}
               >
@@ -3830,9 +3850,14 @@ function PhoneOrderForm({
                 value={billTo.zip}
                 onChange={(e) => {
                   // A Michigan zip fills the state in when that box is
-                  // still empty; it can be typed over.
+                  // still empty; it can be typed over. A state that only
+                  // says what the last zip said follows the zip, so a zip
+                  // corrected to another state, or deleted, does not
+                  // leave MI behind.
                   const zip = e.target.value;
-                  setBillTo({ ...billTo, zip, state: (billTo.state ?? "").trim() ? billTo.state : stateFromZip(zip) });
+                  const cur = (billTo.state ?? "").trim().toUpperCase();
+                  const was = stateFromZip(billTo.zip);
+                  setBillTo({ ...billTo, zip, state: !cur || (was && cur === was) ? stateFromZip(zip) : billTo.state });
                 }}
                 maxLength={12}
                 autoComplete="off"
