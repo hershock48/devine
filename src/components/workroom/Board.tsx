@@ -3502,7 +3502,11 @@ function PhoneOrderForm({
     // THE SENDER'S ADDRESS, whole (Katy, 2026-12-21). An order written up
     // before the rule, which never had one, can still be edited without
     // it; one that is started is finished.
-    const billMiss = senderAddressMissing(billTo);
+    // An order saved with an address but no state (a billing address from
+    // before the state box, or a website order whose card gave none) is
+    // not held up for the state on an edit about something else.
+    const savedNoState = !!editing?.billTo && !(editing.billTo.state ?? "").trim();
+    const billMiss = senderAddressMissing(billTo).filter((m) => !(savedNoState && !(billTo.state ?? "").trim() && m.startsWith("the state")));
     const neverHadBill = !!editing && !editing.billTo;
     if (billMiss.length && !(neverHadBill && billBlank(billTo))) {
       setError(`The sender's address needs ${listWords(billMiss)}. It is the address their card is billed to.`);

@@ -225,7 +225,7 @@ async function parseBody(p: Record<string, unknown>, cache: PriceCache = { stemP
   // Where the bill goes, when the counter typed one (Katy, 2026-11-09).
   const bt = p.billTo && typeof p.billTo === "object" ? (p.billTo as Record<string, unknown>) : null;
   const billTo = bt && [bt.street, bt.town, bt.state, bt.zip].some((v) => typeof v === "string" && v.trim())
-    ? { street: str(bt.street, 160), town: str(bt.town, 80), ...(str(bt.state, 20) ? { state: str(bt.state, 20).toUpperCase() } : {}), zip: str(bt.zip, 12) }
+    ? { street: str(bt.street, 160), town: str(bt.town, 80), ...(/^[A-Za-z]{2}$/.test(str(bt.state, 20)) ? { state: str(bt.state, 20).toUpperCase() } : {}), zip: str(bt.zip, 12) }
     : null;
   return {
     fields: {
