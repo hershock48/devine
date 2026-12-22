@@ -164,7 +164,7 @@ export default function PayControls({
   /** True after an unsure Square answer: the retry must send the same
       request, so the one/all choice is frozen until it is settled. */
   const [unsure, setUnsure] = useState(false);
-  const [mode, setMode] = useState<"idle" | "card" | "cash" | "manual" | "check">(start);
+  const [mode, setMode] = useState<"idle" | "card" | "cash" | "manual" | "check" | "ach">(start);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   /** True once Square's card field is attached and typeable. The charge
@@ -209,7 +209,7 @@ export default function PayControls({
      Recorded for the books; a check never goes through Square. */
   const [checkText, setCheckText] = useState("");
   const [checkNo, setCheckNo] = useState("");
-  const openMode = (m: "card" | "cash" | "manual" | "check") => {
+  const openMode = (m: "card" | "cash" | "manual" | "check" | "ach") => {
     setChangeBack(null);
     if (m === "check") setCheckText((amount / 100).toFixed(2));
     setMode(m);
@@ -319,7 +319,7 @@ export default function PayControls({
   // "0" typed in Cash given is nothing handed over, not "the whole amount".
   const noCash = tenderedCents === 0 && charge > 0;
 
-  async function pay(method: "card" | "cash" | "manual" | "check") {
+  async function pay(method: "card" | "cash" | "manual" | "check" | "ach") {
     setBusy(true);
     setError("");
     setChangeBack(null);
@@ -356,7 +356,7 @@ export default function PayControls({
       } catch {
         // The request may have arrived and charged. Not "did not go
         // through": the attempt id stays, and Charge again settles it.
-        if (method === "check" || method === "manual") {
+        if (method === "check" || method === "manual" || method === "ach") {
           throw new Error("The connection dropped, so this may or may not have been recorded. Reload and look at the order before recording it again.");
         }
         setUnsure(true);
@@ -400,7 +400,7 @@ export default function PayControls({
       }
       const sum = method === "check" ? checkCents ?? charge : method === "cash" && shortCash !== null ? shortCash : charge;
       // A check is a by-hand mark to the screens above this one.
-      onPaid(method === "check" ? "manual" : method, sum, { settled: sum >= amount, boardMissed: !!d.boardMissed, changeCents, receipts: d.receipts });
+      onPaid(method === "check" || method === "ach" ? "manual" : method, sum, { settled: sum >= amount, boardMissed: !!d.boardMissed, changeCents, receipts: d.receipts });
     } catch (err) {
       setError(err instanceof Error ? err.message : "The payment did not go through.");
     } finally {
@@ -523,6 +523,13 @@ export default function PayControls({
           <button type="button" onClick={() => openMode("check")} style={{ ...textButton, fontSize: 14 }}>
             Record a check
           </button>
+          {/* Money that came straight into the bank (Katy, 2026-12-21:
+              Tribute, Schuler's "and a few others" pay by ACH). She had
+              been using Record cash for it, which rings a cash sale and
+              counts it in the drawer. */}
+          <button type="button" onClick={() => openMode("ach")} style={{ ...textButton, fontSize: 14 }}>
+            Record a direct deposit
+          </button>
           {/* The escape hatch for money that moved outside the board (rung
               at the register without the DV note, a check, an account
               customer). Without it, orders paid off-system nag in the owed
@@ -560,6 +567,23 @@ export default function PayControls({
             </span>
             <button type="button" className="btn btn--solid" disabled={busy || !!partError} onClick={() => pay("manual")}>
               {busy ? "Marking…" : part ? `Mark ${dollars(charge)} paid` : "Mark paid"}
+            </button>
+            <button type="button" disabled={busy || unsure} onClick={close} style={{ ...textButton, fontSize: 13.5, color: "var(--muted)" }}>
+              Never mind
+            </button>
+          </p>
+        </>
+      )}
+
+      {mode === "ach" && (
+        <>
+          {partBlock}
+          <p style={{ margin: 0, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
+            <span style={{ fontSize: 14 }}>
+              For money that came straight into the bank (ACH). Recorded here for the books; it does not go through Square and is not counted in the cash drawer.
+            </span>
+            <button type="button" className="btn btn--solid" disabled={busy || !!partError} onClick={() => pay("ach")}>
+              {busy ? "Recording…" : `Record ${dollars(charge)} direct deposit`}
             </button>
             <button type="button" disabled={busy || unsure} onClick={close} style={{ ...textButton, fontSize: 13.5, color: "var(--muted)" }}>
               Never mind

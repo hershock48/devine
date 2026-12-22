@@ -151,7 +151,7 @@ export default async function InvoicePage({ searchParams }: { searchParams: Prom
               <br />
               {billTo.street}
               <br />
-              {[billTo.town, billTo.zip].filter(Boolean).join(" ")}
+              {[[billTo.town, billTo.state].filter(Boolean).join(", "), billTo.zip].filter(Boolean).join(" ")}
             </>
           ) : null}
           {who.phone || who.email ? (

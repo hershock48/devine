@@ -41,7 +41,7 @@ const isThis = (q: OrderPayment, p: OrderPayment) => (p.squarePaymentId ? q.squa
 
 /** "by check #1042", "by card", "in cash"; nothing for a bare by-hand mark. */
 const how = (p: OrderPayment): string =>
-  p.via === "check" ? ` by ${payWord(p)}` : p.method === "card" ? " by card" : p.method === "cash" ? " in cash" : p.method === "register" ? " at the shop" : "";
+  p.via === "check" || p.via === "ach" ? ` by ${payWord(p)}` : p.method === "card" ? " by card" : p.method === "cash" ? " in cash" : p.method === "register" ? " at the shop" : "";
 
 /** The order as an invoice after the payment, with this payment marked. */
 function orderRows(o: WorkroomOrder, p: OrderPayment) {

@@ -52,6 +52,14 @@ const hasCheck = (o: WorkroomOrder, n: string) => !!n && [o.payment, ...(o.topUp
 const bareCheckJustNow = (o: WorkroomOrder) => [o.payment, ...(o.topUps ?? [])].some((q) => !!q && q.via === "check" && !q.checkNumber && Date.now() - q.at < 60_000);
 const BARE_CHECK_AGAIN = (n: string) => `A check with no number was recorded on ${n} a moment ago. If this is a second check, type its number, or wait a minute.`;
 
+/** A direct deposit recorded on this order in the last minute. Like a
+    check with no number it has nothing else to be known by, and a part
+    payment may be repeated (or run over into credit) instead of being
+    refused as already paid: a second tap, or the same deposit keyed on a
+    second screen. */
+const achJustNow = (o: WorkroomOrder) => [o.payment, ...(o.topUps ?? [])].some((q) => !!q && q.via === "ach" && Date.now() - q.at < 60_000);
+const ACH_AGAIN = (n: string) => `A direct deposit was recorded on ${n} a moment ago. If this is a second deposit, wait a minute and record it then.`;
+
 /** How far over what is due a by-hand payment may run, in cents: enough
     for a real overpayment, not enough for a slipped decimal point. */
 const OVER_LIMIT_CENTS = 500_000;
@@ -71,7 +79,9 @@ export async function POST(req: Request) {
   // "manual": no Square call, a record of money that moved outside the
   // board. A check carries its number; a credit names the overpaid order
   // it is moved from.
-  const method = p.method === "card" || p.method === "cash" || p.method === "manual" || p.method === "check" || p.method === "credit" ? p.method : null;
+  // "ach" (Katy, 2026-12-21) is one more: a direct deposit, money that
+  // came straight into the bank. No number to check it against.
+  const method = p.method === "card" || p.method === "cash" || p.method === "manual" || p.method === "check" || p.method === "ach" || p.method === "credit" ? p.method : null;
   const checkNumber = typeof p.checkNumber === "string" ? p.checkNumber.trim().slice(0, 30) : "";
   const fromId = typeof p.fromId === "string" ? p.fromId : "";
   const sourceId = typeof p.sourceId === "string" ? p.sourceId : undefined;
@@ -145,7 +155,7 @@ export async function POST(req: Request) {
   // Not onto an order first rung on the register: its balance never
   // shows an excess (a tip is the register's business), so the credit
   // would be on record and on no screen.
-  const mayRunOver = (method === "check" || method === "manual") && order.payment?.method !== "register" && amountCents !== undefined && amountCents <= dueCents + OVER_LIMIT_CENTS;
+  const mayRunOver = (method === "check" || method === "manual" || method === "ach") && order.payment?.method !== "register" && amountCents !== undefined && amountCents <= dueCents + OVER_LIMIT_CENTS;
   if (amountCents !== undefined && amountCents > dueCents && !mayRunOver) {
     return NextResponse.json({ error: `That is more than what is due (${(dueCents / 100).toFixed(2)}).` }, { status: 400 });
   }
@@ -161,11 +171,12 @@ export async function POST(req: Request) {
   // The by-hand mark: money already moved outside the board (a check, an
   // account, an unlinked register ring). Records the fact and touches
   // nothing else; deliberately works even with Square unconfigured.
-  if (method === "manual" || method === "check" || method === "credit") {
+  if (method === "manual" || method === "check" || method === "ach" || method === "credit") {
     if (method === "check" && hasCheck(order, checkNumber)) {
       return NextResponse.json({ error: `Check #${checkNumber} is already recorded on ${order.number}. If this is a different check, give it its own number.` }, { status: 409 });
     }
     if (method === "check" && !checkNumber && bareCheckJustNow(order)) return NextResponse.json({ error: BARE_CHECK_AGAIN(order.number) }, { status: 409 });
+    if (method === "ach" && achJustNow(order)) return NextResponse.json({ error: ACH_AGAIN(order.number) }, { status: 409 });
     const at = Date.now();
     let cents = payCents;
     let note = "";
@@ -199,7 +210,7 @@ export async function POST(req: Request) {
     const payment: OrderPayment = {
       at,
       method: "other",
-      ...(method === "check" ? { via: "check" as const, ...(checkNumber ? { checkNumber } : {}) } : method === "credit" ? { via: "credit" as const, note } : {}),
+      ...(method === "check" ? { via: "check" as const, ...(checkNumber ? { checkNumber } : {}) } : method === "ach" ? { via: "ach" as const } : method === "credit" ? { via: "credit" as const, note } : {}),
       squarePaymentId: "",
       totalCents: cents,
       feeCents: 0,
@@ -387,7 +398,7 @@ async function recordOnce(id: string, pmt: OrderPayment): Promise<"wrote" | "kno
  * settled order in the list is refused by name, so nobody pays for one
  * that does not need it.
  */
-async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "check", sourceId: string | undefined, attempt: string, amountCents?: number, checkNumber = "") {
+async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "check" | "ach", sourceId: string | undefined, attempt: string, amountCents?: number, checkNumber = "") {
   const store = getStore();
   const orders = await Promise.all(ids.map((x) => store.getOrder(x)));
   // Each order's ticket as it will stand once charged (the sheet fee
@@ -401,6 +412,7 @@ async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "che
     if (o.status === "canceled") return NextResponse.json({ error: `${o.number} is canceled; take it out of the group first.` }, { status: 409 });
     if (o.status === "hold") return NextResponse.json({ error: `${o.number} is on hold; finish it first.` }, { status: 409 });
     if (method === "check" && !checkNumber && bareCheckJustNow(o)) return NextResponse.json({ error: BARE_CHECK_AGAIN(o.number) }, { status: 409 });
+    if (method === "ach" && achJustNow(o)) return NextResponse.json({ error: ACH_AGAIN(o.number) }, { status: 409 });
     if (method === "check" && hasCheck(o, checkNumber)) return NextResponse.json({ error: `Check #${checkNumber} is already recorded on ${o.number}. If this is a different check, give it its own number.` }, { status: 409 });
     if (o.payment) {
       const due = balanceCents(o);
@@ -423,7 +435,7 @@ async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "che
   // A by-hand payment may run over (one check for a little more than the
   // account owes): the extra sits on the last order as credit.
   const over = amountCents !== undefined && amountCents > dueCents ? amountCents - dueCents : 0;
-  if (over > 0 && !((method === "check" || method === "manual") && over <= OVER_LIMIT_CENTS && parts[parts.length - 1].o.payment?.method !== "register")) {
+  if (over > 0 && !((method === "check" || method === "manual" || method === "ach") && over <= OVER_LIMIT_CENTS && parts[parts.length - 1].o.payment?.method !== "register")) {
     return NextResponse.json({ error: `That is more than what is due on those orders (${(dueCents / 100).toFixed(2)}).` }, { status: 400 });
   }
   // A PART PAYMENT ON THE GROUP (Kevin, 2026-10-14) is dealt out in order,
@@ -475,8 +487,8 @@ async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "che
     }
   };
 
-  if (method === "manual" || method === "check") {
-    const kind = method === "check" ? { via: "check" as const, ...(checkNumber ? { checkNumber } : {}) } : {};
+  if (method === "manual" || method === "check" || method === "ach") {
+    const kind = method === "check" ? { via: "check" as const, ...(checkNumber ? { checkNumber } : {}) } : method === "ach" ? { via: "ach" as const } : {};
     await record((x) => ({ at, method: "other", ...kind, squarePaymentId: "", totalCents: x.amountCents, feeCents: 0 }));
     // One receipt per address for the whole check, naming every order it reached.
     const receipts = await receiptsAfterPayment([...written], paymentKey({ at, squarePaymentId: "" }));

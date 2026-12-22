@@ -122,8 +122,31 @@ function nextMove(o: Order): { to: Order["status"]; label: string } | null {
   }
 }
 
-type BillTo = { street: string; town: string; zip: string };
-const NO_BILL: BillTo = { street: "", town: "", zip: "" };
+type BillTo = { street: string; town: string; state?: string; zip: string };
+const NO_BILL: BillTo = { street: "", town: "", state: "", zip: "" };
+/** THE SENDER'S ADDRESS (Katy, 2026-12-21: "We need that due to charge
+    backs from credit card fraud. Can you make that a mandatory field in
+    the form please?"). The customer's own address, where their card is
+    billed: the order's billTo. This is what is still missing from one, in
+    the form's own words. A Canadian postal code passes; a town name typed
+    in the zip box does not. */
+const senderAddressMissing = (b: BillTo): string[] =>
+  [
+    b.street.trim().length >= 3 ? "" : "the street",
+    b.town.trim().length >= 2 ? "" : "the town",
+    /^[A-Za-z]{2}$/.test((b.state ?? "").trim()) ? "" : "the state (two letters)",
+    /^(?=.*\d)[A-Za-z0-9][A-Za-z0-9 -]{2,9}$/.test(b.zip.trim()) ? "" : "the zip",
+  ].filter(Boolean);
+/** Michigan's zip codes all begin 48 or 49, so the state can be read off
+    one; any other zip leaves the state for the counter to type. */
+const stateFromZip = (zip: string): string => (/^4[89]\d{3}/.test(zip.trim()) ? "MI" : "");
+const sameBill = (a: BillTo, b: BillTo): boolean =>
+  a.street.trim() === b.street.trim() && a.town.trim() === b.town.trim() && (a.state ?? "").trim().toUpperCase() === (b.state ?? "").trim().toUpperCase() && a.zip.trim() === b.zip.trim();
+const billBlank = (b: BillTo): boolean => ![b.street, b.town, b.state ?? "", b.zip].some((v) => v.trim());
+/** "the street, the town and the zip". */
+const listWords = (xs: string[]): string => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+/** One line for a finished row: "12 Oak St, Marshall, MI 49068". */
+const billLine = (b: BillTo): string => [b.street, [[b.town, b.state].filter(Boolean).join(", "), b.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
 
 type Contact = {
   billTo?: BillTo;
@@ -930,6 +953,7 @@ function ClosedList({
                   : o.company ? ` · ${o.company}` : ""}
                 {o.phone ? ` · ${o.phone}` : ""}
                 {o.email ? ` · ${o.email}` : ""}
+                {o.billTo ? ` · sender's address: ${billLine(o.billTo)}` : ""}
                 {o.account ? " · on account" : ""}
                 {o.taxExempt ? " · tax exempt" : ""}
                 {o.thirdParty ? " · third party, no tax" : ""}
@@ -2377,6 +2401,16 @@ function StopFields({
 
   const many = count > 1;
   const delivering = m.delivering;
+  /* A PICKUP'S OWN ADDRESS BOXES (2026-12-22). The sender's address is
+     now asked on every write-up, so a pickup no longer asks for the
+     customer's address a second time down here (the optional block from
+     2026-09-04). The three boxes stay on a pickup that already holds an
+     address (an older order, a picked place), so nothing that will be
+     saved is ever out of sight; once shown they stay for this form. */
+  const hasOwnAddress = !!(s.street.trim() || s.town.trim() || s.zip.trim());
+  const [ownAddressShown, setOwnAddressShown] = useState(hasOwnAddress);
+  if (hasOwnAddress && !ownAddressShown) setOwnAddressShown(true);
+  const showAddressBoxes = delivering || ownAddressShown;
   const setLines = (f: (cur: DraftLine[]) => DraftLine[]) => patch({ lines: f(s.lines) });
   // Field labels for a screen reader stay unique across several orders.
   const aria = (t: string) => (many ? `Order ${index} ${t.charAt(0).toLowerCase()}${t.slice(1)}` : t);
@@ -2522,10 +2556,12 @@ function StopFields({
           flowers go; on a pickup it is the customer's own address, kept
           for their file. The heading says which so nobody wonders. */}
       <div>
-        <span style={labelText}>
-          {delivering ? "Delivery address" : "Customer address"}
-          {!delivering && <span className="muted" style={{ fontWeight: 400 }}> (optional, for their file)</span>}
-        </span>
+        {showAddressBoxes && (
+          <span style={labelText}>
+            {delivering ? "Delivery address" : "Customer address"}
+            {!delivering && <span className="muted" style={{ fontWeight: 400 }}> (optional, for their file)</span>}
+          </span>
+        )}
         {/* minWidth: 0 on every grid label, or the inputs' intrinsic ~170px
             minimum wins over the fr columns and the whole form pushes the
             page sideways at 390px. Caught by the authed-state audit. */}
@@ -2606,6 +2642,7 @@ function StopFields({
             </div>
           );
         })()}
+        {showAddressBoxes && (
         <div style={{ display: "grid", gap: 14, gridTemplateColumns: "2fr 1fr minmax(70px, 110px)" }}>
           <label style={{ minWidth: 0 }}>
             <span style={labelText}>Street</span>
@@ -2620,6 +2657,7 @@ function StopFields({
             <input value={s.zip} onChange={(e) => patch({ zip: e.target.value })} inputMode="numeric" style={field} />
           </label>
         </div>
+        )}
       </div>
 
       {/* THE FEE, WHILE THE PRICE IS BEING QUOTED (Katy, 2026-10-06): the
@@ -3407,8 +3445,27 @@ function PhoneOrderForm({
   /** WHERE THE BILL GOES (same day: "need to add billing address for
       customer"), when it is not where the flowers go. Printed on the
       invoice; a returning customer's comes along with the rest of WHO. */
-  const [billTo, setBillTo] = useState<BillTo>(seed?.billTo ?? NO_BILL);
-  const [showBill, setShowBill] = useState(!!seed?.billTo);
+  // Another order on the same card reads a missing state off the zip, as
+  // a picked customer's does; an edit shows the order as it was saved.
+  const [billTo, setBillTo] = useState<BillTo>(seed?.billTo ? { ...NO_BILL, ...seed.billTo, state: seed.billTo.state || (editing ? "" : stateFromZip(seed.billTo.zip)) } : NO_BILL);
+  /** The address the last pick filled in, when it filled one. Now that the
+      address is asked for on every write-up, it is often typed by hand
+      before a name is corrected or a suggestion is tapped; only the
+      picked customer's own address is ever cleared, never typing. */
+  const pickedBill = useRef<BillTo | null>(null);
+  const stillPickedBill = () => !!pickedBill.current && sameBill(billTo, pickedBill.current);
+  /** A different customer typed over a picked one. */
+  const letGoOfPickedBill = () => {
+    if (stillPickedBill()) setBillTo(NO_BILL);
+    pickedBill.current = null;
+  };
+  /** A suggestion tapped: its address when it has one; with none, what is
+      typed stays (the last pick's own address still goes). */
+  const takePickedBill = (fill: BillTo | null) => {
+    if (fill) setBillTo(fill);
+    else if (stillPickedBill()) setBillTo(NO_BILL);
+    pickedBill.current = fill;
+  };
   /** The orders on this write-up, one or more. */
   const [stops, setStops] = useState<Stop[]>(() => [
     editing ? stopFromOrder(editing) : addTo ? blankStop(carryOver(stopFromOrder(addTo))) : blankStop(),
@@ -3467,6 +3524,23 @@ function PhoneOrderForm({
         return;
       }
     }
+    // THE SENDER'S ADDRESS, whole (Katy, 2026-12-21). An order written up
+    // before the rule, which never had one, can still be edited without
+    // it; one that is started is finished.
+    // An order saved with an address but no state (a billing address from
+    // before the state box, or a website order whose card gave none) is
+    // not held up for the state on an edit about something else.
+    const savedNoState = !!editing?.billTo && !(editing.billTo.state ?? "").trim();
+    const billMiss = senderAddressMissing(billTo).filter((m) => !(savedNoState && !(billTo.state ?? "").trim() && m.startsWith("the state")));
+    const neverHadBill = !!editing && !editing.billTo;
+    // The address the order already had, left as it was, never stops an
+    // edit about something else: an older row may lack a town, or carry a
+    // zip typed some other way.
+    const billUntouched = !!editing?.billTo && sameBill(billTo, editing.billTo);
+    if (billMiss.length && !billUntouched && !(neverHadBill && billBlank(billTo))) {
+      setError(`The sender's address needs ${listWords(billMiss)}. It is the address their card is billed to.`);
+      return;
+    }
     if (!isInitials(takenBy)) {
       setError(INITIALS_ERROR);
       return;
@@ -3499,7 +3573,7 @@ function PhoneOrderForm({
       taxId: taxExempt ? taxId.trim() : "",
       thirdParty,
       poNumber: poNumber.trim(),
-      billTo: showBill && [billTo.street, billTo.town, billTo.zip].some((v) => v.trim()) ? billTo : undefined,
+      billTo: billBlank(billTo) ? undefined : { street: billTo.street.trim(), town: billTo.town.trim(), state: (billTo.state ?? "").trim().toUpperCase(), zip: billTo.zip.trim() },
       name,
       business: business.trim(),
       phone,
@@ -3569,10 +3643,7 @@ function PhoneOrderForm({
               // be sticky.
               // A different customer typed over a picked one: the picked
               // one's billing address does not ride along.
-              if (picked) {
-                setBillTo(NO_BILL);
-                setShowBill(false);
-              }
+              if (picked) letGoOfPickedBill();
               setPicked(null);
               setTyped((t) => ({ ...t, name: true }));
             }}
@@ -3600,10 +3671,7 @@ function PhoneOrderForm({
               setPhone(e.target.value);
               // A different customer typed over a picked one: the picked
               // one's billing address does not ride along.
-              if (picked) {
-                setBillTo(NO_BILL);
-                setShowBill(false);
-              }
+              if (picked) letGoOfPickedBill();
               setPicked(null);
               setTyped((t) => ({ ...t, phone: true }));
             }}
@@ -3694,8 +3762,7 @@ function PhoneOrderForm({
                   setEmail(f.email);
                   // The customer file's address is their own: where a bill goes.
                   const fileBill = f.street ? { street: [f.street, f.street2].filter(Boolean).join(", "), town: f.town, zip: f.zip } : null;
-                  setBillTo(fileBill ?? NO_BILL);
-                  setShowBill(!!fileBill);
+                  takePickedBill(fileBill ? { ...NO_BILL, ...fileBill, state: stateFromZip(fileBill.zip) } : null);
                 }}
                 style={chipDashed}
               >
@@ -3725,8 +3792,7 @@ function PhoneOrderForm({
                   // Their billing address, from the newest order that has one.
                   const pk = phoneKey(c.phone);
                   const bill = c.billTo ?? contacts.filter((x) => x.billTo && pk && phoneKey(x.phone) === pk).sort((x, y) => y.createdAt - x.createdAt)[0]?.billTo;
-                  setBillTo(bill ?? NO_BILL);
-                  setShowBill(!!bill);
+                  takePickedBill(bill ? { ...NO_BILL, ...bill, state: bill.state || stateFromZip(bill.zip) } : null);
                 }}
                 style={chipSolid}
               >
@@ -3746,6 +3812,61 @@ function PhoneOrderForm({
             : <>Who is ordering, filled from {picked.name || "their file"}&rsquo;s last order. Where it goes and what they want today are below.</>}
         </p>
       )}
+
+      {/* THE SENDER'S ADDRESS, asked on every write-up (Katy, 2026-12-21:
+          "There doesn't seem to be a place to enter the senders address
+          when taking an order. We need that due to charge backs from
+          credit card fraud. Can you make that a mandatory field in the
+          form please?"). It had been here since 2026-11-09 as the billing
+          address, behind a tick box under Account and tax, where nobody
+          found it. Kept as the order's billTo, so the invoice prints it
+          and a returning customer's comes along with the rest of WHO.
+          Its labels are its own ("Sender's street"), so nobody types the
+          delivery address here by habit. */}
+      <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend style={{ ...labelText, padding: 0 }}>
+          Sender&rsquo;s address <span className="muted" style={{ fontWeight: 400 }}>(where their card is billed)</span>
+        </legend>
+        <div style={{ display: "grid", gap: 14, marginTop: 6 }}>
+          <label style={{ minWidth: 0 }}>
+            <span style={labelText}>Sender&rsquo;s street</span>
+            <input value={billTo.street} onChange={(e) => setBillTo({ ...billTo, street: e.target.value })} maxLength={160} autoComplete="off" style={field} />
+          </label>
+          {/* Wraps, not a fixed grid: on a phone the town takes its own
+              row and the state and zip share the next, so no box is too
+              narrow to read what was typed. */}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 14 }}>
+            <label style={{ minWidth: 0, flex: "2 1 220px" }}>
+              <span style={labelText}>Sender&rsquo;s town</span>
+              <input value={billTo.town} onChange={(e) => setBillTo({ ...billTo, town: e.target.value })} maxLength={80} autoComplete="off" style={field} />
+            </label>
+            <label style={{ minWidth: 0, flex: "0 0 76px" }}>
+              <span style={labelText}>State</span>
+              <input value={billTo.state ?? ""} onChange={(e) => setBillTo({ ...billTo, state: e.target.value.toUpperCase().slice(0, 2) })} maxLength={2} placeholder="MI" autoCapitalize="characters" autoComplete="off" style={field} />
+            </label>
+            <label style={{ minWidth: 0, flex: "1 1 110px" }}>
+              <span style={labelText}>Sender&rsquo;s zip</span>
+              <input
+                value={billTo.zip}
+                onChange={(e) => {
+                  // A Michigan zip fills the state in when that box is
+                  // still empty; it can be typed over. A state that only
+                  // says what the last zip said follows the zip, so a zip
+                  // corrected to another state, or deleted, does not
+                  // leave MI behind.
+                  const zip = e.target.value;
+                  const cur = (billTo.state ?? "").trim().toUpperCase();
+                  const was = stateFromZip(billTo.zip);
+                  setBillTo({ ...billTo, zip, state: !cur || (was && cur === was) ? stateFromZip(zip) : billTo.state });
+                }}
+                maxLength={12}
+                autoComplete="off"
+                style={field}
+              />
+            </label>
+          </div>
+        </div>
+      </fieldset>
 
       <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
         <legend style={labelText}>Account and tax</legend>
@@ -3795,26 +3916,6 @@ function PhoneOrderForm({
             <input value={poNumber} onChange={(e) => setPoNumber(e.target.value)} maxLength={40} autoComplete="off" style={field} />
           </label>
         </div>
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15, padding: "4px 0", marginTop: 10 }}>
-          <input type="checkbox" checked={showBill} onChange={(e) => setShowBill(e.target.checked)} style={radio} />
-          The bill goes to a different address
-        </label>
-        {showBill && (
-          <div style={{ display: "grid", gap: 14, gridTemplateColumns: "2fr 1fr minmax(70px, 110px)", marginTop: 8 }}>
-            <label style={{ minWidth: 0 }}>
-              <span style={labelText}>Billing street</span>
-              <input value={billTo.street} onChange={(e) => setBillTo({ ...billTo, street: e.target.value })} autoComplete="off" style={field} />
-            </label>
-            <label style={{ minWidth: 0 }}>
-              <span style={labelText}>Billing town</span>
-              <input value={billTo.town} onChange={(e) => setBillTo({ ...billTo, town: e.target.value })} autoComplete="off" style={field} />
-            </label>
-            <label style={{ minWidth: 0 }}>
-              <span style={labelText}>Billing zip</span>
-              <input value={billTo.zip} onChange={(e) => setBillTo({ ...billTo, zip: e.target.value })} inputMode="numeric" autoComplete="off" style={field} />
-            </label>
-          </div>
-        )}
       </fieldset>
 
       {stops.map((s, i) => (

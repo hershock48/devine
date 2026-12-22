@@ -317,5 +317,11 @@ function toWorkroomOrder(o: PricedOrder, id: string, status: WorkroomOrder["stat
     subtotal: Math.round((o.subtotal + o.tax) * 100) / 100,
     createdAt: Date.now(),
     payment,
+    // The card's billing address, kept with the order as the sender's
+    // address (Katy, 2026-12-21: needed when a card is disputed). Until
+    // then it reached the shop only in the order email.
+    ...(o.billing && o.billing.street && o.billing.zip
+      ? { billTo: { street: o.billing.street, town: o.billing.town, ...(o.billing.state ? { state: o.billing.state } : {}), zip: o.billing.zip } }
+      : {}),
   };
 }
