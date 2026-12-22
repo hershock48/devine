@@ -10,6 +10,7 @@ import { INITIALS_ERROR, InitialsInput, field, isInitials, labelText, money, pho
 import { balanceCents, clock12, collectedCents, grossPaidCents, HISTORY_DAYS, isDeliveryLine, isTaxLine, normalizeVariety, owedNowCents, paidByHandOnly, paidInParts, payWord, printPaperFor, refundableCents, refundedCents, squareMoney, taxFor, waitingToPrint, zipFeeCentsToAppend, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
 import PayControls, { ApplyCredit, CashTendered, ReversedNote, TakeBack, changeFor } from "@/components/workroom/PayControls";
 import RefundControl from "@/components/workroom/Refund";
+import { DROP_OFF } from "@/lib/workroom/route-order";
 import { anyReceiptMissed, looksLikeEmail, QUICK_EMAIL_ERROR, receiptWord, receiptsWord, type ReceiptLike } from "@/lib/workroom/receipt-words";
 
 /**
@@ -69,6 +70,10 @@ type Order = {
   poNumber?: string;
   /** What became of the delivered note (2026-11-19); empty `to`: none went. */
   deliveredNote?: DeliveredNote;
+  /** From the driver's list (2026-12-22): how it was left, and the tries
+      that did not deliver. */
+  dropOff?: { at: number; how: keyof typeof DROP_OFF; note?: string } | null;
+  attempts?: { at: number; note: string }[];
   /** The receipts emailed for this order's payments (2026-12-01). */
   paymentReceipts?: (ReceiptLike & { for: string })[];
   billTo?: BillTo;
@@ -261,6 +266,32 @@ function DeliveredLine({ o }: { o: Order }) {
     <p className={went ? "muted" : undefined} style={{ margin: 0, fontSize: 14, ...(went ? {} : { color: "var(--rose-ink)", fontWeight: 600 }) }}>
       {deliveredWord(o.deliveredNote, !!o.account, true)}
     </p>
+  );
+}
+/** What the driver's list wrote on a delivery (2026-12-22): each try that
+    did not deliver, in the warning color while the order is still open,
+    and how it was left once it is delivered. The shop reads here what
+    the driver tapped in the van. */
+function DriverLines({ o }: { o: Order }) {
+  const tries = o.attempts ?? [];
+  const left = o.status === "done" ? o.dropOff : null;
+  if (!tries.length && !left) return null;
+  const when = (ms: number) => new Date(ms).toLocaleString("en-US", { timeZone: site.timeZone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const open = o.status !== "done" && o.status !== "canceled";
+  return (
+    <>
+      {tries.map((a) => (
+        <p key={a.at} className={open ? undefined : "muted"} style={{ margin: 0, fontSize: 14, overflowWrap: "anywhere", ...(open ? { color: "var(--rose-ink)", fontWeight: 600 } : {}) }}>
+          Delivery tried {when(a.at)}: {a.note}
+        </p>
+      ))}
+      {left && (
+        <p className="muted" style={{ margin: 0, fontSize: 14, overflowWrap: "anywhere" }}>
+          {DROP_OFF[left.how] ?? "Delivered"}, {when(left.at)}
+          {left.note ? `: ${left.note}` : ""}
+        </p>
+      )}
+    </>
   );
 }
 /** The receipts emailed for this order, newest last, each as it went;
@@ -960,6 +991,7 @@ function ClosedList({
                 {o.takenBy ? ` · taken by ${o.takenBy}` : ""}
                 {o.madeBy ? ` · made by ${o.madeBy}` : ""}
               </p>
+              <DriverLines o={o} />
               <DeliveredLine o={o} />
               <ReceiptLines o={o} />
               <EmailReceipt o={o} />
@@ -1575,7 +1607,10 @@ function OrderCard({
           items (the "Ordered by" line), with their phone. A pickup card
           keeps the customer first: they are the one walking in. */}
       <header style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "baseline", flexWrap: "wrap" }}>
-        <strong style={{ fontSize: 17 }}>
+        {/* A name or a company typed as one very long word wraps inside
+            the card; it used to push the whole board sideways (found by
+            the driver's list break-it pass, 2026-12-22). */}
+        <strong style={{ fontSize: 17, minWidth: 0, overflowWrap: "anywhere" }}>
           {delivery ? (
             <>
               {o.recipient || o.name}
@@ -1953,6 +1988,7 @@ function OrderCard({
           corner, so its answer stays on screen while the card changes. The
           by-hand-only undo above covers an order paid only by hand. */}
       <ReversedNote reversed={o.reversedPayments ?? []} />
+      <DriverLines o={o} />
       <DeliveredLine o={o} />
       <ReceiptLines o={o} />
       <EmailReceipt o={o} />

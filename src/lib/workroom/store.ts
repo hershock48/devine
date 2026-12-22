@@ -300,6 +300,31 @@ export type WorkroomOrder = {
   voided?: VoidMark | null;
   /** Payments taken back as recorded by mistake (ReversedPayment). */
   reversedPayments?: ReversedPayment[];
+  /* ---- THE DRIVER'S LIST (Katy, 2026-12-21: "Love the next builds",
+     the first of them a delivery list for the driver). Four small keys,
+     delivery orders only. ---- */
+  /** Where the delivery address sits on the map, kept so the list does
+      not ask the address finder again on every look. `key` is the
+      address it was found for (route-order.ts geoKey); an edit to the
+      address stops matching and it is looked up again. No lat and lng:
+      the finder does not know that address. */
+  geo?: { key: string; lat?: number; lng?: number };
+  /** A PLACE IN THE ROUTE SET BY HAND, and the day's list it was set on.
+      The list suggests an order; when someone moves a stop, every stop
+      on that day's list gets its place here and keeps it. It counts only
+      on that day: a stop carried over late starts the next day in the
+      suggested order again. Null when someone went back to the
+      suggested order. */
+  route?: { day: string; pos: number } | null;
+  /** HOW IT WAS LEFT, said at the Delivered tap on the driver's list:
+      handed to someone, left at the door, left at a front desk, and a
+      few words when there is something to say ("with the neighbor at
+      412"). The answer to "where are my flowers" a week later. Null
+      after a delivery marked by mistake is put back out. */
+  dropOff?: { at: number; how: "hand" | "door" | "desk"; note?: string } | null;
+  /** TRIES THAT DID NOT DELIVER: nobody home, a locked lobby. Each with
+      its time and what happened. The order stays where it was. */
+  attempts?: { at: number; note: string }[];
 };
 
 export type StemEvent = {
@@ -424,9 +449,12 @@ export type Quote = {
  * one of ours (matched by SKU at ingest); null means an item we do not
  * manage, which still counts as revenue but cannot decrement a recipe.
  */
-/** The keys only payment paths write. An edit (replaceOrder) keeps them as
-    the row holds them. */
-const MONEY_KEYS = ["payment", "topUps", "refunds", "reversedPayments", "deliveredNote", "paymentReceipts"] as const;
+/** The keys only payment paths write, and the three the driver's list
+    writes (how a delivery was left, the tries, a hand-set place on the
+    route). An edit (replaceOrder) keeps them as the row holds them, so a
+    form that was open while the driver tapped does not put the old ones
+    back. */
+const MONEY_KEYS = ["payment", "topUps", "refunds", "reversedPayments", "deliveredNote", "paymentReceipts", "dropOff", "attempts", "route"] as const;
 
 export type SquareSaleLine = {
   slug: string | null;
@@ -704,7 +732,15 @@ type Store = {
       came from). The jsonb-blob decision pays off here: a new field is a
       key, not a migration. Keeps the status column in step when status is
       among the fields. */
-  patchOrder(id: string, patch: Partial<Pick<WorkroomOrder, "status" | "madeBy" | "takenBy" | "canceledFrom" | "account" | "voided" | "deliveredNote">>): Promise<void>;
+  patchOrder(id: string, patch: Partial<Pick<WorkroomOrder, "status" | "madeBy" | "takenBy" | "canceledFrom" | "account" | "voided" | "deliveredNote" | "geo" | "route" | "dropOff" | "attempts">>): Promise<void>;
+  /** THE DRIVER'S LIST FOR ONE DAY: every delivery dated `day` that is
+      not canceled, on hold or removed; with `late`, the ones dated before
+      it and still not delivered; and the ones dated before it whose
+      delivered note is stamped at or after `since` (the caller keeps
+      those delivered on the day itself). Read by the delivery date, not
+      by when the order was written, so flowers booked months ahead are
+      on their day's list, and nothing but that day's stops is read. */
+  listDeliveryStops(day: string, late: boolean, since: number): Promise<WorkroomOrder[]>;
   /** THE PRINT CLAIM: stamp printedAt on those of these orders not yet
       stamped, and say which ones were taken. The one write that decides
       who prints: two phones, or a phone and the helper, asking for the
@@ -1016,6 +1052,12 @@ const memoryStore: Store = {
   async patchOrder(id, patch) {
     const o = bag().orders.get(id);
     if (o) Object.assign(o, patch);
+  },
+  async listDeliveryStops(day, late, since) {
+    return [...bag().orders.values()]
+      .filter((o) => !o.voided && o.fulfillment === "delivery" && o.status !== "canceled" && o.status !== "hold")
+      .filter((o) => o.date === day || (!!o.date && o.date < day && (o.status !== "done" ? late : (o.deliveredNote?.at ?? 0) >= since)))
+      .sort((a, b) => a.createdAt - b.createdAt);
   },
   async replaceOrder(o) {
     const cur = bag().orders.get(o.id);
@@ -1578,6 +1620,25 @@ const postgresStore: Store = {
       `UPDATE workroom_orders SET status = COALESCE($3, status), data = data || $2::jsonb WHERE id = $1`,
       [id, JSON.stringify(patch), patch.status ?? null],
     );
+  },
+  async listDeliveryStops(day, late, since) {
+    const pool = await pgPool();
+    // A removed order's voided key is absent or JSON null; ->> reads both
+    // as SQL NULL (the same test ORDERS_ON_FILE uses). A day's deliveries
+    // are a few dozen rows; the cap is only a guard.
+    const r = await pool.query(
+      `SELECT data FROM workroom_orders
+       WHERE data->>'voided' IS NULL
+         AND data->>'fulfillment' = 'delivery'
+         AND status NOT IN ('canceled', 'hold')
+         AND (data->>'date' = $1
+           OR (data->>'date' <> '' AND data->>'date' < $1 AND (
+                ($2::boolean AND status <> 'done')
+             OR (status = 'done' AND (data->'deliveredNote'->>'at')::numeric >= $3::numeric))))
+       ORDER BY created_at DESC LIMIT 500`,
+      [day, late, since],
+    );
+    return r.rows.map((row) => row.data as WorkroomOrder);
   },
   async replaceOrder(o) {
     const pool = await pgPool();

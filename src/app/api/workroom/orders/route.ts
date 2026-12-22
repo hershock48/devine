@@ -534,6 +534,7 @@ export async function PATCH(req: Request) {
   const p = (await req.json().catch(() => ({}))) as {
     id?: unknown; status?: unknown; markRefunded?: unknown; unmarkPaid?: unknown; refunded?: unknown; refund?: unknown; reversePayment?: unknown; how?: unknown; reason?: unknown; deliveryFee?: unknown; uncancel?: unknown; madeBy?: unknown; takenBy?: unknown; account?: unknown;
     void?: unknown; unvoid?: unknown; by?: unknown;
+    dropOff?: unknown; attempt?: unknown; from?: unknown;
   };
   const id = typeof p.id === "string" ? p.id : "";
   // REMOVE A DUPLICATE (Katy, 2026-11-02: "is there a way to delete a
@@ -610,6 +611,26 @@ export async function PATCH(req: Request) {
   if (p.status === undefined && (madeBy !== undefined || takenBy !== undefined)) {
     if (!id) return NextResponse.json({ error: "Malformed." }, { status: 400 });
     await getStore().patchOrder(id, { ...(madeBy !== undefined ? { madeBy } : {}), ...(takenBy !== undefined ? { takenBy } : {}) });
+    return NextResponse.json({ ok: true });
+  }
+  // COULD NOT DELIVER (the driver's list, 2026-12-22): nobody home, a
+  // locked lobby, a wrong address. The try is written on the order with
+  // its time and what happened, and the order stays where it is: still
+  // out, still on the list, until it is delivered or brought back.
+  if (p.status === undefined && p.attempt !== undefined) {
+    const note = typeof p.attempt === "string" ? p.attempt.trim().replace(/\s+/g, " ").slice(0, 200) : "";
+    if (!id || !note) return NextResponse.json({ error: "Say what happened, in a few words." }, { status: 400 });
+    const o = await getStore().getOrder(id);
+    if (!o || o.voided) return NextResponse.json({ error: "No such order." }, { status: 404 });
+    if (o.fulfillment !== "delivery") return NextResponse.json({ error: "A pickup order has no delivery to try." }, { status: 400 });
+    if (o.status === "done" || o.status === "canceled") return NextResponse.json({ error: `That order is already ${o.status === "done" ? "delivered" : "canceled"}.` }, { status: 409 });
+    const tries = o.attempts ?? [];
+    const last = tries[tries.length - 1];
+    // The same words again inside a minute are a second tap, not a
+    // second try.
+    if (!(last && last.note === note && Date.now() - last.at < 60_000)) {
+      await getStore().patchOrder(id, { attempts: [...tries, { at: Date.now(), note }].slice(-20) });
+    }
     return NextResponse.json({ ok: true });
   }
   // Adjusting the delivery fee on an order already on the board (Katy,
@@ -799,6 +820,19 @@ export async function PATCH(req: Request) {
   // quietly skipped the checks for any order older than its window.
   const before = await getStore().getOrder(id);
   if (!before) return NextResponse.json({ error: "No such order." }, { status: 404 });
+  // A SCREEN THAT IS BEHIND (the driver's list, 2026-12-22). The list is
+  // read once a minute and tapped from a van; between the two the shop
+  // can cancel an order or another phone can deliver it. A tap that says
+  // which status it saw (`from`) is refused when the order has moved on,
+  // so a stale "Out the door" cannot bring a canceled order back or reopen
+  // a delivered one (and send its email twice). A tap asking for where
+  // the order already is has nothing left to do. The board sends no
+  // `from` and is as it was.
+  if (typeof p.from === "string" && before.status !== p.from) {
+    if (before.status === status) return NextResponse.json({ ok: true, already: true });
+    const now = before.status === "canceled" ? "canceled" : before.status === "done" ? "already delivered" : before.status === "out" ? "out for delivery" : before.status === "made" ? "made and waiting" : before.status === "hold" ? "on hold" : "not made yet";
+    return NextResponse.json({ error: `${before.number} changed on another screen: it is ${now}. This list is up to date now.`, stale: true }, { status: 409 });
+  }
   if (status === "out" && before.fulfillment !== "delivery") {
     // "out" means on the van. A pickup order cannot be en route; refusing
     // here keeps a stray client from inventing a state the flow cannot leave.
@@ -838,6 +872,28 @@ export async function PATCH(req: Request) {
     await getStore().patchOrder(id, { status, ...(madeBy !== undefined ? { madeBy } : {}), ...(takenBy !== undefined ? { takenBy } : {}) });
   } else {
     await getStore().setOrderStatus(id, status);
+  }
+  // HOW IT WAS LEFT (the driver's list, 2026-12-22), said with the
+  // Delivered tap: handed over, at the door, at a front desk, and a few
+  // words. Written only by the tap that made the delivery (the same claim
+  // that sends the one delivered email), so of two taps the one that
+  // counted is the one kept. A delivery marked by mistake and put back
+  // out loses it.
+  if (before.fulfillment === "delivery") {
+    const d = (p.dropOff && typeof p.dropOff === "object" ? p.dropOff : null) as { how?: unknown; note?: unknown } | null;
+    const how = d && (d.how === "hand" || d.how === "door" || d.how === "desk") ? d.how : null;
+    if (status === "done" && how && delivering) {
+      const note = typeof d?.note === "string" ? d.note.trim().replace(/\s+/g, " ").slice(0, 200) : "";
+      // Never in the way of the delivered email below: the delivery is
+      // already claimed, so a failed write here must not end the request.
+      await getStore()
+        .patchOrder(id, { dropOff: { at: Date.now(), how, ...(note ? { note } : {}) } })
+        .catch((err) => console.error(`[devine] ${before.number}: how the delivery was left was not written`, err));
+    } else if (status !== "done" && before.status === "done" && before.dropOff) {
+      await getStore()
+        .patchOrder(id, { dropOff: null })
+        .catch((err) => console.error(`[devine] ${before.number}: how the delivery was left was not cleared`, err));
+    }
   }
   // What became of the note is kept on the order and answered here, so
   // the board says it out loud: silence is how a missing email went
