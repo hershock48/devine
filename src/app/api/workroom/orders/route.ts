@@ -224,7 +224,9 @@ async function parseBody(p: Record<string, unknown>, cache: PriceCache = { stemP
   if (!/^[A-Z]{2,3}$/.test(takenBy)) return { error: INITIALS_ERROR };
   // Where the bill goes, when the counter typed one (Katy, 2026-11-09).
   const bt = p.billTo && typeof p.billTo === "object" ? (p.billTo as Record<string, unknown>) : null;
-  const billTo = bt && [bt.street, bt.town, bt.zip].some((v) => typeof v === "string" && v.trim()) ? { street: str(bt.street, 160), town: str(bt.town, 80), zip: str(bt.zip, 12) } : null;
+  const billTo = bt && [bt.street, bt.town, bt.state, bt.zip].some((v) => typeof v === "string" && v.trim())
+    ? { street: str(bt.street, 160), town: str(bt.town, 80), ...(str(bt.state, 20) ? { state: str(bt.state, 20).toUpperCase() } : {}), zip: str(bt.zip, 12) }
+    : null;
   return {
     fields: {
       takenBy,
@@ -266,6 +268,18 @@ async function parseBody(p: Record<string, unknown>, cache: PriceCache = { stemP
     one can still be edited. */
 const needsRecipientPhone = (f: { fulfillment: string; recipientPhone?: string }) => f.fulfillment === "delivery" && !f.recipientPhone;
 const RECIPIENT_PHONE_ERROR = "A delivery needs the recipient's phone number, for the driver.";
+
+/** EVERY WRITE-UP NEEDS THE SENDER'S ADDRESS (Katy, 2026-12-21: "We need
+    that due to charge backs from credit card fraud. Can you make that a
+    mandatory field in the form please?"). The customer's own address,
+    where their card is billed; the order's billTo. Asked of the write-up
+    form's new orders (the `deliveries` list), like the recipient's phone,
+    and not of a quick sale or a flat new one from the quote pads. An edit
+    may not take it off; an order that never had one can still be edited.
+    The state is the form's to ask for: a screen left open since before
+    the rule has no box for it, and must still be able to save. */
+const needsSenderAddress = (f: { billTo?: { street: string; town: string; zip: string } | null }) => !f.billTo || !f.billTo.street || !f.billTo.town || !f.billTo.zip;
+const SENDER_ADDRESS_ERROR = "This order needs the sender's address: street, town, state and zip. If those boxes are not on the form, refresh the page.";
 
 /** A DV- number nobody on the board has. Same shape as the email tickets,
     P for phone so the two streams cannot collide. A thousand values per
@@ -353,6 +367,8 @@ export async function POST(req: Request) {
     if (Array.isArray(p.deliveries) && needsRecipientPhone(parsed.fields)) {
       return NextResponse.json({ error: stops.length > 1 ? `Order ${i + 1}: ${RECIPIENT_PHONE_ERROR}` : RECIPIENT_PHONE_ERROR }, { status: 400 });
     }
+    // One customer, one address: said once, not per order.
+    if (Array.isArray(p.deliveries) && needsSenderAddress(parsed.fields)) return NextResponse.json({ error: SENDER_ADDRESS_ERROR }, { status: 400 });
     parsedAll.push(parsed.fields);
   }
   // A $0 quick sale would be born done, never paid, and so invisible on
@@ -487,6 +503,7 @@ export async function PUT(req: Request) {
   const parsed = await parseBody(p, undefined, lock);
   if ("error" in parsed) return NextResponse.json({ error: parsed.error }, { status: 400 });
   if (needsRecipientPhone(parsed.fields) && !needsRecipientPhone(existing)) return NextResponse.json({ error: RECIPIENT_PHONE_ERROR }, { status: 400 });
+  if (needsSenderAddress(parsed.fields) && !needsSenderAddress(existing)) return NextResponse.json({ error: SENDER_ADDRESS_ERROR }, { status: 400 });
   // Hold is for a ticket nobody has made or paid yet; anywhere else the
   // status stays where it is.
   const canHold = !existing.payment && ["hold", "new", "confirmed"].includes(existing.status);
@@ -720,7 +737,7 @@ export async function PATCH(req: Request) {
     if (o.payment?.refundedAt || (o.refunds ?? []).length) {
       return NextResponse.json({ error: "Money was already given back on this order, so its payments stay as they are. Call Glazed Web to straighten it out." }, { status: 409 });
     }
-    const note = target.method === "cash" ? "Cash recorded by mistake" : target.via === "check" ? "Check recorded by mistake" : "Marked paid by mistake";
+    const note = target.method === "cash" ? "Cash recorded by mistake" : target.via === "check" ? "Check recorded by mistake" : target.via === "ach" ? "Direct deposit recorded by mistake" : "Marked paid by mistake";
     const next = await getStore().reversePayment(id, match, { at: Date.now(), by, note });
     if (!next) return NextResponse.json({ error: "That did not change: the order moved on another screen. Reload and look at the card." }, { status: 409 });
     return NextResponse.json({ ok: true, order: next, squareRefund: target.method === "cash" && !!target.squarePaymentId ? target.totalCents : 0 });

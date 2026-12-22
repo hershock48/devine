@@ -99,7 +99,11 @@ export type OrderPayment = {
       (its number beside it); "credit" is an overpayment moved here from
       another order of the same customer, which is not new money and is
       left out of every money-in figure. */
-  via?: "check" | "credit";
+  /** "ach" (Katy, 2026-12-21: "Tribute is paid to us through ACH as well as
+      Schuler's and a few others") is a direct deposit: money that came
+      straight into the bank. She had been recording these as cash, which
+      rings a cash sale and puts the money in the drawer count. */
+  via?: "check" | "credit" | "ach";
   /** Cash rung on the Square register and matched to the order by the DV
       number in its note (the webhook): real money in the drawer, never
       taken back as recorded by mistake. */
@@ -132,7 +136,9 @@ export type OrderPayment = {
     not put it back. */
 export type ReversedPayment = OrderPayment & { reversed: { at: number; by: string; note: string } };
 
-export type BillTo = { street: string; town: string; zip: string };
+/** `state` came with the sender's address rule (Katy, 2026-12-21); rows
+    written before it have none. */
+export type BillTo = { street: string; town: string; state?: string; zip: string };
 
 /**
  * THE DRAWER AT CLOSING (Katy, 2026-11-09: "cash we're putting in,
@@ -268,7 +274,11 @@ export type WorkroomOrder = {
   paymentReceipts?: PaymentReceipt[];
   /** WHERE THE BILL GOES (Katy, 2026-11-09: "need to add billing address
       for customer"), when it is not where the flowers go. Printed on the
-      invoice; a returning customer's next write-up starts with it. */
+      invoice; a returning customer's next write-up starts with it.
+      THE SENDER'S ADDRESS since 2026-12-21 (Katy: "We need that due to
+      charge backs from credit card fraud. Can you make that a mandatory
+      field"): asked on every write-up, and kept from the card billing
+      address on a website order. */
   billTo?: BillTo;
   /** When the counter's print helper printed it (web orders). Server-side
       so a restart or a second machine never prints it twice. */

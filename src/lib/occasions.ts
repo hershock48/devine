@@ -11,6 +11,7 @@ export const occasions = [
   "Hospital",
   "New baby",
   "Just because",
+  "Seasonal",
   "Other",
 ] as const;
 

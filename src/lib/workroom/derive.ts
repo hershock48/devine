@@ -161,9 +161,11 @@ export const givenBackCents = (o: { refunds?: { cents: number; how?: string }[] 
     moved from another order (not new money). */
 export const isCheck = (p: { method: string; via?: string }) => p.method === "other" && p.via === "check";
 export const isCredit = (p: { method: string; via?: string }) => p.method === "other" && p.via === "credit";
+/** By-hand money that came straight into the bank (ACH). */
+export const isAch = (p: { method: string; via?: string }) => p.method === "other" && p.via === "ach";
 /** How a payment is named on a card, a ticket and a sheet. */
 export const payWord = (p: { method: string; via?: string; checkNumber?: string; note?: string }): string =>
-  isCheck(p) ? `check${p.checkNumber ? ` #${p.checkNumber}` : ""}` : isCredit(p) ? (p.note || "credit from another order").replace(/^Credit/, "credit") : p.method === "other" ? "another way" : p.method;
+  isCheck(p) ? `check${p.checkNumber ? ` #${p.checkNumber}` : ""}` : isAch(p) ? "direct deposit" : isCredit(p) ? (p.note || "credit from another order").replace(/^Credit/, "credit") : p.method === "other" ? "another way" : p.method;
 export const balanceCents = (o: { subtotal: number; payment?: Paid | null; topUps?: Paid[]; refunds?: { cents: number; kept?: boolean }[] }): number => {
   // What was collected, less what was already given back against the
   // ticket, against the ticket as it stands now.

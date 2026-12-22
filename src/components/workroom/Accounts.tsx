@@ -219,7 +219,7 @@ function invoiceText(a: Account, o: Order): string {
  */
 function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => void }) {
   const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<"check" | "manual">("check");
+  const [kind, setKind] = useState<"check" | "ach" | "manual">("check");
   const [amountText, setAmountText] = useState("");
   const [checkNo, setCheckNo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -239,7 +239,7 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
             setOpen(true);
           }}
         >
-          Record a check for this account
+          Record a payment for this account
         </button>
       </p>
     );
@@ -287,9 +287,16 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
           <input type="radio" name={`acct-pay-${a.key}`} checked={kind === "check"} onChange={() => setKind("check")} />
           A check
         </label>
+        {/* One deposit for several of their orders (Katy, 2026-12-21:
+            Tribute and Schuler's pay by ACH), dealt oldest first like a
+            check. Not cash: nothing goes in the drawer. */}
+        <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <input type="radio" name={`acct-pay-${a.key}`} checked={kind === "ach"} onChange={() => setKind("ach")} />
+          A direct deposit (ACH)
+        </label>
         <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <input type="radio" name={`acct-pay-${a.key}`} checked={kind === "manual"} onChange={() => setKind("manual")} />
-          Another way (a transfer, money already in hand)
+          Another way (money already in hand)
         </label>
       </div>
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center", fontSize: 14.5 }}>

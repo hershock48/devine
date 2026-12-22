@@ -146,14 +146,14 @@ const cashOnly = (o: Order) => {
   const all = [...(o.payment ? [o.payment] : []), ...(o.topUps ?? [])];
   return all.length > 0 && all.every((p) => p.method === "cash");
 };
-const methodWord: Record<string, string> = { web: "Card, on the website", card: "Card, at the board", cash: "Cash", check: "Checks", register: "Rung on the register", other: "By hand (bank transfer, marked paid)" };
+const methodWord: Record<string, string> = { web: "Card, on the website", card: "Card, at the board", cash: "Cash", check: "Checks", ach: "Direct deposit (ACH)", register: "Rung on the register", other: "By hand (marked paid another way)" };
 /** The row a payment lands on. A website order's checkout card is its
     own line, since the counter's terminal never saw it: that is the
     first payment, written in the same request as the order (api/order),
     so it sits within seconds of createdAt. A card taken at the board
     later on a web order (checkout cards off, or a top-up) is the board's. */
 const methodKey = (o: Order, p: Payment) =>
-  p.method === "card" && o.source === "web" && p.at === o.payment?.at && Math.abs(p.at - o.createdAt) < 120_000 ? "web" : p.method === "other" && p.via === "check" ? "check" : p.method;
+  p.method === "card" && o.source === "web" && p.at === o.payment?.at && Math.abs(p.at - o.createdAt) < 120_000 ? "web" : p.method === "other" && p.via === "check" ? "check" : p.method === "other" && p.via === "ach" ? "ach" : p.method;
 
 type Sheet = ReturnType<typeof compute>;
 
@@ -319,10 +319,12 @@ function compute(orders: Order[], sales: Sale[], w: Window, maps: { bySlug: Map<
         at: p.at,
         number: o.number,
         who: whoOf(o),
-        how: k === "web" ? "card, on the website" : k === "check" ? payWord(p) : k === "other" ? "by hand" : k === "register" ? "rung on the register" : k,
+        how: k === "web" ? "card, on the website" : k === "check" || k === "ach" ? payWord(p) : k === "other" ? "by hand" : k === "register" ? "rung on the register" : k,
         // A ring on the register is filed with the cards: the board is not
         // told its tender, and cash to count has never included it.
-        kind: k === "cash" ? "cash" : k === "check" ? "check" : k === "other" ? "other" : "card",
+        // A direct deposit is filed with the by-hand money: it is in the
+        // bank, not in the drawer and not through Square.
+        kind: k === "cash" ? "cash" : k === "check" ? "check" : k === "other" || k === "ach" ? "other" : "card",
         cents: p.totalCents,
       });
     }
@@ -659,7 +661,7 @@ const versus = (cur: number, was: number | undefined, label: string) => (was && 
 function SheetView({ view, win, s, day, prev }: { view: View; win: Window; s: Sheet; day: string; prev: { label: string; takenCents: number; written: number } | null }) {
   /** The window in words: looking back at an earlier day, it is not "today". */
   const when = view === "month" ? "this month" : day === todayISO() ? "today" : "that day";
-  const methodRows: [string, string, string?][] = ["web", "card", "cash", "check", "register", "other"]
+  const methodRows: [string, string, string?][] = ["web", "card", "cash", "check", "ach", "register", "other"]
     .filter((m) => s.byMethod.has(m))
     .map((m) => {
       const x = s.byMethod.get(m)!;
