@@ -52,6 +52,14 @@ const hasCheck = (o: WorkroomOrder, n: string) => !!n && [o.payment, ...(o.topUp
 const bareCheckJustNow = (o: WorkroomOrder) => [o.payment, ...(o.topUps ?? [])].some((q) => !!q && q.via === "check" && !q.checkNumber && Date.now() - q.at < 60_000);
 const BARE_CHECK_AGAIN = (n: string) => `A check with no number was recorded on ${n} a moment ago. If this is a second check, type its number, or wait a minute.`;
 
+/** A direct deposit recorded on this order in the last minute. Like a
+    check with no number it has nothing else to be known by, and a part
+    payment may be repeated (or run over into credit) instead of being
+    refused as already paid: a second tap, or the same deposit keyed on a
+    second screen. */
+const achJustNow = (o: WorkroomOrder) => [o.payment, ...(o.topUps ?? [])].some((q) => !!q && q.via === "ach" && Date.now() - q.at < 60_000);
+const ACH_AGAIN = (n: string) => `A direct deposit was recorded on ${n} a moment ago. If this is a second deposit, wait a minute and record it then.`;
+
 /** How far over what is due a by-hand payment may run, in cents: enough
     for a real overpayment, not enough for a slipped decimal point. */
 const OVER_LIMIT_CENTS = 500_000;
@@ -168,6 +176,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: `Check #${checkNumber} is already recorded on ${order.number}. If this is a different check, give it its own number.` }, { status: 409 });
     }
     if (method === "check" && !checkNumber && bareCheckJustNow(order)) return NextResponse.json({ error: BARE_CHECK_AGAIN(order.number) }, { status: 409 });
+    if (method === "ach" && achJustNow(order)) return NextResponse.json({ error: ACH_AGAIN(order.number) }, { status: 409 });
     const at = Date.now();
     let cents = payCents;
     let note = "";
@@ -403,6 +412,7 @@ async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "che
     if (o.status === "canceled") return NextResponse.json({ error: `${o.number} is canceled; take it out of the group first.` }, { status: 409 });
     if (o.status === "hold") return NextResponse.json({ error: `${o.number} is on hold; finish it first.` }, { status: 409 });
     if (method === "check" && !checkNumber && bareCheckJustNow(o)) return NextResponse.json({ error: BARE_CHECK_AGAIN(o.number) }, { status: 409 });
+    if (method === "ach" && achJustNow(o)) return NextResponse.json({ error: ACH_AGAIN(o.number) }, { status: 409 });
     if (method === "check" && hasCheck(o, checkNumber)) return NextResponse.json({ error: `Check #${checkNumber} is already recorded on ${o.number}. If this is a different check, give it its own number.` }, { status: 409 });
     if (o.payment) {
       const due = balanceCents(o);

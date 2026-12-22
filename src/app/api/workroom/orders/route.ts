@@ -279,7 +279,10 @@ const RECIPIENT_PHONE_ERROR = "A delivery needs the recipient's phone number, fo
     The state is the form's to ask for: a screen left open since before
     the rule has no box for it, and must still be able to save. */
 const needsSenderAddress = (f: { billTo?: { street: string; town: string; zip: string } | null }) => !f.billTo || !f.billTo.street || !f.billTo.town || !f.billTo.zip;
-const SENDER_ADDRESS_ERROR = "This order needs the sender's address: street, town, state and zip. If those boxes are not on the form, refresh the page.";
+/* Only a screen left open since before the rule ever reads this (the new
+   form checks first), so it says how to finish on THAT form, where the
+   address sits behind a tick box, without losing what was typed. */
+const SENDER_ADDRESS_ERROR = "This order needs the sender's address. On this screen, tick \"The bill goes to a different address\" under Account and tax, fill in the street, town and zip, and save again. Refresh the page afterward to get the new form.";
 
 /** A DV- number nobody on the board has. Same shape as the email tickets,
     P for phone so the two streams cannot collide. A thousand values per

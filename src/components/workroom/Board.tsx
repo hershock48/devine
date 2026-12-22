@@ -137,6 +137,11 @@ const senderAddressMissing = (b: BillTo): string[] =>
     /^[A-Za-z]{2}$/.test((b.state ?? "").trim()) ? "" : "the state (two letters)",
     /^(?=.*\d)[A-Za-z0-9][A-Za-z0-9 -]{2,9}$/.test(b.zip.trim()) ? "" : "the zip",
   ].filter(Boolean);
+/** Michigan's zip codes all begin 48 or 49, so the state can be read off
+    one; any other zip leaves the state for the counter to type. */
+const stateFromZip = (zip: string): string => (/^4[89]\d{3}/.test(zip.trim()) ? "MI" : "");
+const sameBill = (a: BillTo, b: BillTo): boolean =>
+  a.street.trim() === b.street.trim() && a.town.trim() === b.town.trim() && (a.state ?? "").trim().toUpperCase() === (b.state ?? "").trim().toUpperCase() && a.zip.trim() === b.zip.trim();
 const billBlank = (b: BillTo): boolean => ![b.street, b.town, b.state ?? "", b.zip].some((v) => v.trim());
 /** "the street, the town and the zip". */
 const listWords = (xs: string[]): string => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
@@ -3508,7 +3513,11 @@ function PhoneOrderForm({
     const savedNoState = !!editing?.billTo && !(editing.billTo.state ?? "").trim();
     const billMiss = senderAddressMissing(billTo).filter((m) => !(savedNoState && !(billTo.state ?? "").trim() && m.startsWith("the state")));
     const neverHadBill = !!editing && !editing.billTo;
-    if (billMiss.length && !(neverHadBill && billBlank(billTo))) {
+    // The address the order already had, left as it was, never stops an
+    // edit about something else: an older row may lack a town, or carry a
+    // zip typed some other way.
+    const billUntouched = !!editing?.billTo && sameBill(billTo, editing.billTo);
+    if (billMiss.length && !billUntouched && !(neverHadBill && billBlank(billTo))) {
       setError(`The sender's address needs ${listWords(billMiss)}. It is the address their card is billed to.`);
       return;
     }
@@ -3733,7 +3742,7 @@ function PhoneOrderForm({
                   setEmail(f.email);
                   // The customer file's address is their own: where a bill goes.
                   const fileBill = f.street ? { street: [f.street, f.street2].filter(Boolean).join(", "), town: f.town, zip: f.zip } : null;
-                  setBillTo(fileBill ? { ...NO_BILL, ...fileBill } : NO_BILL);
+                  setBillTo(fileBill ? { ...NO_BILL, ...fileBill, state: stateFromZip(fileBill.zip) } : NO_BILL);
                 }}
                 style={chipDashed}
               >
@@ -3763,7 +3772,7 @@ function PhoneOrderForm({
                   // Their billing address, from the newest order that has one.
                   const pk = phoneKey(c.phone);
                   const bill = c.billTo ?? contacts.filter((x) => x.billTo && pk && phoneKey(x.phone) === pk).sort((x, y) => y.createdAt - x.createdAt)[0]?.billTo;
-                  setBillTo(bill ? { ...NO_BILL, ...bill } : NO_BILL);
+                  setBillTo(bill ? { ...NO_BILL, ...bill, state: bill.state || stateFromZip(bill.zip) } : NO_BILL);
                 }}
                 style={chipSolid}
               >
@@ -3817,7 +3826,18 @@ function PhoneOrderForm({
             </label>
             <label style={{ minWidth: 0, flex: "1 1 110px" }}>
               <span style={labelText}>Sender&rsquo;s zip</span>
-              <input value={billTo.zip} onChange={(e) => setBillTo({ ...billTo, zip: e.target.value })} maxLength={12} autoComplete="off" style={field} />
+              <input
+                value={billTo.zip}
+                onChange={(e) => {
+                  // A Michigan zip fills the state in when that box is
+                  // still empty; it can be typed over.
+                  const zip = e.target.value;
+                  setBillTo({ ...billTo, zip, state: (billTo.state ?? "").trim() ? billTo.state : stateFromZip(zip) });
+                }}
+                maxLength={12}
+                autoComplete="off"
+                style={field}
+              />
             </label>
           </div>
         </div>
