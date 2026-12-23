@@ -216,18 +216,71 @@ function invoiceText(a: Account, o: Order): string {
  * on the books; the preview says who gets what before anything is saved.
  * The pay route does the dealing (the same rule as one card for several
  * orders); twenty orders at a time is its limit, said here when it bites.
+ *
+ * WHICH ORDERS IT IS FOR (Katy, 2026-12-22, on Tribute's direct deposits:
+ * "It seems logical that they would pay in order but that doesn't always
+ * work that way"). Every open order has a tick. They start as before,
+ * the oldest ticked, so a payment that does run in order is one tap; a
+ * deposit for three orders out of the middle is those three ticked and
+ * the rest left alone. Only the ticked orders are sent to the pay route,
+ * oldest first among them, so nothing unticked is touched.
+ *
+ * THE LIST MOVES UNDER AN OPEN PANE (this tab asks again every minute).
+ * Nothing but the person's own tick or typing puts an order into the
+ * payment: an order written up meanwhile arrives unticked. A ticked order
+ * paid on another screen meanwhile comes off, is named, and the amount,
+ * if nobody typed one, drops with it, so no credit is recorded for money
+ * that never came in. Any other change to what the ticked orders owe (a
+ * part payment, an edited ticket) is said too, with both figures, since
+ * the figure on the Record button moved without anyone here touching it.
+ *
+ * SAVED AS SHOWN, OR NOT AT ALL (2026-12-23). The request says what each
+ * order owed on this screen, and the pay route refuses it by name if an
+ * order owes something else by then: the minute between two refreshes
+ * can no longer turn a preview into a share or a credit nobody saw, and
+ * a payment that landed with its answer lost cannot be recorded again by
+ * a second tap. Any refusal brings the list up to date at once. And an
+ * amount typed by hand, unlike one that follows the ticks, does not move
+ * with the list: when the list changes under it, Record waits until the
+ * person has changed the amount, ticked again, or said to keep it.
  */
-function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => void }) {
+const MOST_AT_ONCE = 20;
+function AccountPayment({ a, onDone, onLook }: { a: Account; onDone: (note: string) => void; onLook: () => void }) {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<"check" | "ach" | "manual">("check");
   const [amountText, setAmountText] = useState("");
+  /** The amount was typed by hand: until then it is what is owed on the
+      ticked orders, worked out fresh each time, never a stored figure. */
+  const [typed, setTyped] = useState(false);
+  /** The ticked order ids, set to the oldest twenty when the pane opens. */
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  /** What the ticked orders owed when the person last chose them. */
+  const [seenDue, setSeenDue] = useState(0);
   const [checkNo, setCheckNo] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const unpaidAll = a.orders.filter((o) => owedOn(o) > 0).sort((x, y) => x.createdAt - y.createdAt);
-  const unpaid = unpaidAll.slice(0, 20);
+  const unpaid = unpaidAll.filter((o) => picked.has(o.id));
+  const ticked = new Set(unpaid.map((o) => o.id));
   const due = unpaid.reduce((s, o) => s + owedOn(o), 0);
-  if (unpaid.length === 0) return null;
+  /** Ticked here, and since paid or changed somewhere else. */
+  const gone = [...picked].filter((id) => !unpaidAll.some((o) => o.id === id)).map((id) => a.orders.find((o) => o.id === id)?.number ?? "An order");
+  // Nothing left owed (every order was paid somewhere else): the pane
+  // closes, so it does not come back open on the account's next order.
+  const nothingOwed = unpaidAll.length === 0;
+  useEffect(() => {
+    if (nothingOwed) setOpen(false);
+  }, [nothingOwed]);
+  if (nothingOwed) return null;
+  const owedOnIds = (ids: Set<string>) => unpaidAll.filter((o) => ids.has(o.id)).reduce((s, o) => s + owedOn(o), 0);
+  const tick = (ids: string[]) => {
+    const next = new Set(ids);
+    setPicked(next);
+    setSeenDue(owedOnIds(next));
+    setError("");
+    // An amount box left empty goes back to following the ticks.
+    if (!amountText.trim()) setTyped(false);
+  };
   if (!open) {
     return (
       <p style={{ margin: "8px 0 0" }}>
@@ -235,7 +288,15 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
           type="button"
           className="btn"
           onClick={() => {
-            setAmountText((due / 100).toFixed(2));
+            const first = new Set(unpaidAll.slice(0, MOST_AT_ONCE).map((o) => o.id));
+            setPicked(first);
+            setSeenDue(owedOnIds(first));
+            setTyped(false);
+            setAmountText("");
+            // A check number left from a payment that was not recorded
+            // belongs to that check, not this one.
+            setCheckNo("");
+            setError("");
             setOpen(true);
           }}
         >
@@ -244,9 +305,20 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
       </p>
     );
   }
-  const amount = parseDollars(amountText);
+  const amountShown = typed ? amountText : (due / 100).toFixed(2);
+  const amount = parseDollars(amountShown);
   const problem =
-    amount === null ? "Type the amount as a number, like 250 or 250.00." : amount <= 0 ? "The amount has to be more than zero." : amount > due + 500_000 ? `That is far more than the ${money(due / 100)} owed. Check the figure.` : "";
+    unpaid.length === 0
+      ? "Tick the orders this payment is for."
+      : unpaid.length > MOST_AT_ONCE
+        ? `One payment can cover ${MOST_AT_ONCE} orders, and ${unpaid.length} are ticked. Untick ${unpaid.length - MOST_AT_ONCE}, then record the rest as a second payment.`
+        : amount === null
+          ? "Type the amount as a number, like 250 or 250.00."
+          : amount <= 0
+            ? "The amount has to be more than zero."
+            : amount > due + 500_000
+              ? `That is far more than the ${money(due / 100)} owed. Check the figure.`
+              : "";
   // The route's own dealing, shown before it happens.
   let left = amount ?? 0;
   const shares = unpaid.map((o) => {
@@ -255,27 +327,54 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
     left -= share;
     return { o, owed, share };
   });
+  const shareOf = new Map(shares.map((x) => [x.o.id, x]));
   const over = left;
+  /** The list moved under an amount typed by hand. The figure was typed
+      against orders that have since changed, so Record waits until the
+      person has looked. An amount nobody typed follows the list. */
+  const moved = gone.length > 0 || due !== seenDue;
+  const hold = !problem && typed && moved;
+  const looked = () => {
+    setPicked(new Set(ticked));
+    setSeenDue(due);
+  };
   async function save() {
-    if (problem || amount === null) return;
+    if (problem || hold || amount === null) return;
     setBusy(true);
     setError("");
     try {
-      const reached = shares.filter((x) => x.share > 0).map((x) => x.o.id);
+      const paying = shares.filter((x) => x.share > 0);
+      const reached = paying.map((x) => x.o.id);
       const r = await fetch("/api/workroom/pay", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(reached.length >= 2 ? { ids: reached } : { id: reached[0] }), method: kind, amountCents: amount, checkNumber: kind === "check" ? checkNo.trim() : undefined }),
+        body: JSON.stringify({
+          ...(reached.length >= 2 ? { ids: reached } : { id: reached[0] }),
+          method: kind,
+          amountCents: amount,
+          // What each order owes on this screen: the route refuses the
+          // payment if one of them owes something else by now.
+          owedCents: Object.fromEntries(paying.map((x) => [x.o.id, x.owed])),
+          checkNumber: kind === "check" ? checkNo.trim() : undefined,
+        }),
       });
       const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string; receipts?: ReceiptLike[] } | null;
-      if (!r.ok || !d?.ok) setError(d?.error || "That did not save.");
-      else {
+      if (!r.ok || !d?.ok) {
+        setError(d?.error || "That did not save.");
+        // Whatever the reason, show the list as it stands now, not as it
+        // was when this pane opened: most refusals mean an order changed
+        // somewhere else, and a failure partway may have paid one.
+        onLook();
+      } else {
         setOpen(false);
         setCheckNo("");
         onDone(`${money(amount / 100)} recorded on ${reached.length} order${reached.length === 1 ? "" : "s"} for ${a.business || a.name}${over > 0 ? `; ${money(over / 100)} of it is credit on ${shares[shares.length - 1].o.number}` : ""}.${d.receipts?.length ? ` ${receiptsWord(d.receipts)}` : ""}`);
       }
     } catch {
       setError("The connection dropped. Reload the accounts and look before recording it again.");
+      // The payment may have been recorded with its answer lost: ask for
+      // the list now, so the pane shows it as soon as the line is back.
+      onLook();
     } finally {
       setBusy(false);
     }
@@ -302,7 +401,19 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center", fontSize: 14.5 }}>
         <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
           Amount
-          <input value={amountText} onChange={(e) => setAmountText(e.target.value)} inputMode="decimal" disabled={busy} aria-label="Payment amount, in dollars" style={{ ...field, width: 120, padding: "6px 10px" }} />
+          <input
+            value={amountShown}
+            onChange={(e) => {
+              setTyped(true);
+              setAmountText(e.target.value);
+              // Typing a figure after the list moved is the look it waits for.
+              if (moved) looked();
+            }}
+            inputMode="decimal"
+            disabled={busy}
+            aria-label="Payment amount, in dollars"
+            style={{ ...field, width: 120, padding: "6px 10px" }}
+          />
         </label>
         {kind === "check" && (
           <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -310,42 +421,95 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
             <input value={checkNo} onChange={(e) => setCheckNo(e.target.value)} inputMode="numeric" disabled={busy} aria-label="Check number" style={{ ...field, width: 120, padding: "6px 10px" }} />
           </label>
         )}
-        <span className="muted">of {money(due / 100)} owed</span>
+        <span className="muted">
+          of {money(due / 100)} owed{unpaid.length < unpaidAll.length ? ` on the ${unpaid.length} ticked` : ""}
+        </span>
       </div>
-      {!problem && amount !== null && (
-        <ul style={{ listStyle: "none", padding: 0, margin: 0, fontSize: 14, display: "grid", gap: 2 }}>
-          {shares.map(({ o, owed, share }) => (
-            <li key={o.id} style={{ display: "flex", justifyContent: "space-between", gap: 10 }} className={share === 0 ? "muted" : undefined}>
-              <span>
-                {o.number} · {o.date}
-                {o.recipient && o.recipient !== o.name ? ` · for ${o.recipient}` : ""}
-              </span>
-              <span style={{ whiteSpace: "nowrap" }}>
-                {share === 0 ? `not reached, ${money(owed / 100)} stays owed` : share < owed ? `${money(share / 100)} of ${money(owed / 100)}, ${money((owed - share) / 100)} stays owed` : `${money(share / 100)}, paid in full`}
-              </span>
-            </li>
-          ))}
-          {over > 0 && (
-            <li style={{ fontWeight: 600 }}>
-              {money(over / 100)} more than is owed: it stays on {shares[shares.length - 1].o.number} as credit, to apply to their next order.
-            </li>
-          )}
-        </ul>
+      {unpaidAll.length > 1 && (
+        <p style={{ margin: 0, fontSize: 14, display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center" }}>
+          <span>Tick the orders this payment is for. It fills them oldest first.</span>
+          <button type="button" disabled={busy} onClick={() => tick(unpaidAll.map((o) => o.id))} style={{ ...textButton, fontSize: 13.5, minHeight: 28 }}>
+            Tick all
+          </button>
+          <button type="button" disabled={busy} onClick={() => tick([])} style={{ ...textButton, fontSize: 13.5, minHeight: 28 }}>
+            Untick all
+          </button>
+        </p>
       )}
-      {unpaidAll.length > unpaid.length && (
-        <span className="muted" style={{ fontSize: 13.5 }}>
-          The oldest 20 of {unpaidAll.length} open orders are shown; record a second payment for the rest.
+      <ul style={{ listStyle: "none", padding: 0, margin: 0, fontSize: 14, display: "grid", gap: 2 }}>
+        {unpaidAll.map((o) => {
+          const on = ticked.has(o.id);
+          const owed = owedOn(o);
+          const share = shareOf.get(o.id)?.share ?? 0;
+          const says = !on
+            ? `not in this payment, ${money(owed / 100)} owed`
+            : problem || amount === null
+              ? `${money(owed / 100)} owed`
+              : share === 0
+                ? `not reached, ${money(owed / 100)} stays owed`
+                : share < owed
+                  ? `${money(share / 100)} of ${money(owed / 100)}, ${money((owed - share) / 100)} stays owed`
+                  : `${money(share / 100)}, paid in full`;
+          return (
+            <li key={o.id} className={on && !(share === 0 && !problem && amount !== null) ? undefined : "muted"}>
+              <label style={{ display: "flex", gap: 10, alignItems: "center", minHeight: 32, cursor: "pointer", flexWrap: "wrap" }}>
+                {/* One open order needs no tick, unless it is the one
+                    left after its ticked neighbor was paid elsewhere:
+                    then the tick is the only way to put it in. */}
+                {(unpaidAll.length > 1 || !on) && (
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    disabled={busy}
+                    onChange={() => tick(unpaidAll.filter((x) => (x.id === o.id ? !on : ticked.has(x.id))).map((x) => x.id))}
+                    style={{ width: 18, height: 18, flex: "none" }}
+                  />
+                )}
+                <span style={{ flex: "1 1 200px", minWidth: 0, overflowWrap: "anywhere" }}>
+                  {o.number} · {o.date}
+                  {o.recipient && o.recipient !== o.name ? ` · for ${o.recipient}` : ""}
+                  {o.poNumber ? ` · PO ${o.poNumber}` : ""}
+                </span>
+                <span style={{ marginLeft: "auto" }}>{says}</span>
+              </label>
+            </li>
+          );
+        })}
+        {!problem && amount !== null && over > 0 && (
+          <li style={{ fontWeight: 600 }}>
+            {money(over / 100)} more than is owed: it stays on {shares[shares.length - 1].o.number} as credit, to apply to their next order.
+          </li>
+        )}
+      </ul>
+      {gone.length > 0 && (
+        <span role="status" style={{ fontWeight: 600, fontSize: 14 }}>
+          {gone.length === 1 ? gone[0] : `${gone.slice(0, -1).join(", ")} and ${gone[gone.length - 1]}`} {gone.length === 1 ? "was" : "were"} paid or changed on another screen, so {gone.length === 1 ? "it is" : "they are"} out of this payment. Check the amount before you record it.
         </span>
       )}
-      {(problem || error) && (
+      {gone.length === 0 && due !== seenDue && (
+        <span role="status" style={{ fontWeight: 600, fontSize: 14 }}>
+          What the ticked orders owe changed on another screen, from {money(seenDue / 100)} to {money(due / 100)}. Check the amount before you record it.
+        </span>
+      )}
+      {unpaidAll.length > MOST_AT_ONCE && unpaid.length === MOST_AT_ONCE && unpaid.every((o, i) => o.id === unpaidAll[i].id) && (
+        <span className="muted" style={{ fontSize: 13.5 }}>
+          The oldest {MOST_AT_ONCE} of {unpaidAll.length} open orders are ticked. One payment can cover {MOST_AT_ONCE}; record a second payment for the rest.
+        </span>
+      )}
+      {(problem || error || hold) && (
         <span role="alert" style={{ fontWeight: 600, color: "var(--rose-ink)", fontSize: 14 }}>
-          {problem || error}
+          {problem || [error, hold ? `The list changed after this amount was typed. Change the amount, or tap Keep ${amount !== null ? money(amount / 100) : "it"}.` : ""].filter(Boolean).join(" ")}
         </span>
       )}
       <p style={{ margin: 0, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
-        <button type="button" className="btn btn--solid" disabled={busy || !!problem} onClick={save}>
+        <button type="button" className="btn btn--solid" disabled={busy || !!problem || hold} onClick={save}>
           {busy ? "Recording…" : `Record ${amount !== null && !problem ? money(amount / 100) : "it"}`}
         </button>
+        {hold && amount !== null && (
+          <button type="button" disabled={busy} onClick={looked} style={{ ...textButton, fontSize: 13.5, minHeight: 28 }}>
+            Keep {money(amount / 100)}
+          </button>
+        )}
         <button type="button" disabled={busy} onClick={() => setOpen(false)} style={{ ...textButton, fontSize: 13.5, color: "var(--muted)" }}>
           Never mind
         </button>
@@ -612,6 +776,9 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
           a={a}
           onDone={(note) => {
             setChangeNote(note);
+            pull().catch(() => {});
+          }}
+          onLook={() => {
             pull().catch(() => {});
           }}
         />

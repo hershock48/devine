@@ -60,6 +60,20 @@ const BARE_CHECK_AGAIN = (n: string) => `A check with no number was recorded on 
 const achJustNow = (o: WorkroomOrder) => [o.payment, ...(o.topUps ?? [])].some((q) => !!q && q.via === "ach" && Date.now() - q.at < 60_000);
 const ACH_AGAIN = (n: string) => `A direct deposit was recorded on ${n} a moment ago. If this is a second deposit, wait a minute and record it then.`;
 
+/** WHAT THE SCREEN SHOWED (2026-12-23). The account payment pane sends
+    what each order owed when Record was tapped. An order that owes a
+    different figure by now (a payment taken on another screen in the
+    last minute, a ticket edited, or this same payment already recorded
+    and its answer lost on the way back) is refused by name, so what is
+    recorded is what the pane previewed, never a share or a credit that
+    nobody was shown. Optional: a pane that does not send it is taken at
+    its word, as before. */
+const shownFor = (shown: Record<string, unknown> | null, id: string): number | null => {
+  const v = shown && Object.prototype.hasOwnProperty.call(shown, id) ? shown[id] : undefined;
+  return typeof v === "number" && Number.isInteger(v) ? v : null;
+};
+const OWES_NOW = (n: string, now: number, was: number) => `${n} owes $${(now / 100).toFixed(2)} now, not the $${(was / 100).toFixed(2)} this screen showed. Look at the list again, then record it.`;
+
 /** How far over what is due a by-hand payment may run, in cents: enough
     for a real overpayment, not enough for a slipped decimal point. */
 const OVER_LIMIT_CENTS = 500_000;
@@ -92,6 +106,7 @@ export async function POST(req: Request) {
   // SEVERAL ORDERS, ONE PAYMENT (Kevin, 2026-10-14): the pane may send
   // ids instead of id, the orders placed together for one customer.
   const ids = Array.isArray(p.ids) ? [...new Set(p.ids.filter((x): x is string => typeof x === "string"))].slice(0, 20) : [];
+  const owedShown = p.owedCents && typeof p.owedCents === "object" && !Array.isArray(p.owedCents) ? (p.owedCents as Record<string, unknown>) : null;
   if (!(id || ids.length >= 2) || !method) return NextResponse.json({ error: "Order id and method are required." }, { status: 400 });
   if (method === "card" && !sourceId) return NextResponse.json({ error: "No card token arrived." }, { status: 400 });
   // PART OF IT NOW (Kevin, 2026-10-14: "x amount cash and the rest on
@@ -110,7 +125,7 @@ export async function POST(req: Request) {
   }
   if (ids.length >= 2) {
     if (method === "credit") return NextResponse.json({ error: "Credit moves onto one order at a time." }, { status: 400 });
-    return payBatch(ids, method, sourceId, attempt, amountCents, checkNumber);
+    return payBatch(ids, method, sourceId, attempt, amountCents, checkNumber, owedShown);
   }
 
   const store = getStore();
@@ -148,6 +163,8 @@ export async function POST(req: Request) {
   // the balance on a top-up. A part payment may be any amount up to it;
   // the fee still joins the ticket on the first payment, part or whole.
   const dueCents = topUp ? due : Math.round(ticketSubtotal * 100);
+  const wasShown = shownFor(owedShown, order.id);
+  if (wasShown !== null && wasShown !== dueCents) return NextResponse.json({ error: OWES_NOW(order.number, dueCents, wasShown) }, { status: 409 });
   // A CHECK FOR MORE THAN THE ORDER (Katy, 2026-11-09: "apply an overage
   // to another order of theirs"). A by-hand payment may run over what is
   // due: the extra sits on this order as credit, and the card offers to
@@ -398,7 +415,7 @@ async function recordOnce(id: string, pmt: OrderPayment): Promise<"wrote" | "kno
  * settled order in the list is refused by name, so nobody pays for one
  * that does not need it.
  */
-async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "check" | "ach", sourceId: string | undefined, attempt: string, amountCents?: number, checkNumber = "") {
+async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "check" | "ach", sourceId: string | undefined, attempt: string, amountCents?: number, checkNumber = "", owedShown: Record<string, unknown> | null = null) {
   const store = getStore();
   const orders = await Promise.all(ids.map((x) => store.getOrder(x)));
   // Each order's ticket as it will stand once charged (the sheet fee
@@ -429,6 +446,11 @@ async function payBatch(ids: string[], method: "card" | "cash" | "manual" | "che
       ticket: { lines, subtotal },
       appended: appended ? { lines, subtotal } : undefined,
     });
+  }
+  // Each order still owes what the pane showed, or nothing is written.
+  for (const x of parts) {
+    const was = shownFor(owedShown, x.o.id);
+    if (was !== null && was !== x.amountCents) return NextResponse.json({ error: OWES_NOW(x.o.number, x.amountCents, was) }, { status: 409 });
   }
   const dueCents = parts.reduce((s, x) => s + x.amountCents, 0);
   if (dueCents <= 0) return NextResponse.json({ error: "Nothing is owed on those orders." }, { status: 409 });
