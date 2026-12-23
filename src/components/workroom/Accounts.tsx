@@ -224,30 +224,52 @@ function invoiceText(a: Account, o: Order): string {
  * deposit for three orders out of the middle is those three ticked and
  * the rest left alone. Only the ticked orders are sent to the pay route,
  * oldest first among them, so nothing unticked is touched.
+ *
+ * THE LIST MOVES UNDER AN OPEN PANE (this tab asks again every minute).
+ * Nothing but the person's own tick or typing puts an order into the
+ * payment: an order written up meanwhile arrives unticked. A ticked order
+ * paid on another screen meanwhile comes off, is named, and the amount,
+ * if nobody typed one, drops with it, so no credit is recorded for money
+ * that never came in. Any other change to what the ticked orders owe (a
+ * part payment, an edited ticket) is said too, with both figures, since
+ * the figure on the Record button moved without anyone here touching it.
  */
 const MOST_AT_ONCE = 20;
-function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => void }) {
+function AccountPayment({ a, onDone, onLook }: { a: Account; onDone: (note: string) => void; onLook: () => void }) {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<"check" | "ach" | "manual">("check");
   const [amountText, setAmountText] = useState("");
-  /** The amount was typed by hand: ticking orders no longer rewrites it. */
+  /** The amount was typed by hand: until then it is what is owed on the
+      ticked orders, worked out fresh each time, never a stored figure. */
   const [typed, setTyped] = useState(false);
-  /** The ticked order ids once anyone has changed a tick; null is the
-      starting set, the oldest twenty. */
-  const [picked, setPicked] = useState<Set<string> | null>(null);
+  /** The ticked order ids, set to the oldest twenty when the pane opens. */
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  /** What the ticked orders owed when the person last chose them. */
+  const [seenDue, setSeenDue] = useState(0);
   const [checkNo, setCheckNo] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const unpaidAll = a.orders.filter((o) => owedOn(o) > 0).sort((x, y) => x.createdAt - y.createdAt);
-  const unpaid = picked ? unpaidAll.filter((o) => picked.has(o.id)) : unpaidAll.slice(0, MOST_AT_ONCE);
+  const unpaid = unpaidAll.filter((o) => picked.has(o.id));
   const ticked = new Set(unpaid.map((o) => o.id));
   const due = unpaid.reduce((s, o) => s + owedOn(o), 0);
-  if (unpaidAll.length === 0) return null;
+  /** Ticked here, and since paid or changed somewhere else. */
+  const gone = [...picked].filter((id) => !unpaidAll.some((o) => o.id === id)).map((id) => a.orders.find((o) => o.id === id)?.number ?? "An order");
+  // Nothing left owed (every order was paid somewhere else): the pane
+  // closes, so it does not come back open on the account's next order.
+  const nothingOwed = unpaidAll.length === 0;
+  useEffect(() => {
+    if (nothingOwed) setOpen(false);
+  }, [nothingOwed]);
+  if (nothingOwed) return null;
+  const owedOnIds = (ids: Set<string>) => unpaidAll.filter((o) => ids.has(o.id)).reduce((s, o) => s + owedOn(o), 0);
   const tick = (ids: string[]) => {
     const next = new Set(ids);
     setPicked(next);
+    setSeenDue(owedOnIds(next));
     setError("");
-    if (!typed) setAmountText((unpaidAll.filter((o) => next.has(o.id)).reduce((s, o) => s + owedOn(o), 0) / 100).toFixed(2));
+    // An amount box left empty goes back to following the ticks.
+    if (!amountText.trim()) setTyped(false);
   };
   if (!open) {
     return (
@@ -256,9 +278,12 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
           type="button"
           className="btn"
           onClick={() => {
-            setPicked(null);
+            const first = new Set(unpaidAll.slice(0, MOST_AT_ONCE).map((o) => o.id));
+            setPicked(first);
+            setSeenDue(owedOnIds(first));
             setTyped(false);
-            setAmountText((unpaidAll.slice(0, MOST_AT_ONCE).reduce((s, o) => s + owedOn(o), 0) / 100).toFixed(2));
+            setAmountText("");
+            setError("");
             setOpen(true);
           }}
         >
@@ -267,7 +292,8 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
       </p>
     );
   }
-  const amount = parseDollars(amountText);
+  const amountShown = typed ? amountText : (due / 100).toFixed(2);
+  const amount = parseDollars(amountShown);
   const problem =
     unpaid.length === 0
       ? "Tick the orders this payment is for."
@@ -302,8 +328,12 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
         body: JSON.stringify({ ...(reached.length >= 2 ? { ids: reached } : { id: reached[0] }), method: kind, amountCents: amount, checkNumber: kind === "check" ? checkNo.trim() : undefined }),
       });
       const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string; receipts?: ReceiptLike[] } | null;
-      if (!r.ok || !d?.ok) setError(d?.error || "That did not save.");
-      else {
+      if (!r.ok || !d?.ok) {
+        setError(d?.error || "That did not save.");
+        // Refused because an order changed somewhere else: show the list
+        // as it stands now, not as it was when this pane opened.
+        if (r.status === 409) onLook();
+      } else {
         setOpen(false);
         setCheckNo("");
         onDone(`${money(amount / 100)} recorded on ${reached.length} order${reached.length === 1 ? "" : "s"} for ${a.business || a.name}${over > 0 ? `; ${money(over / 100)} of it is credit on ${shares[shares.length - 1].o.number}` : ""}.${d.receipts?.length ? ` ${receiptsWord(d.receipts)}` : ""}`);
@@ -337,7 +367,7 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
         <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
           Amount
           <input
-            value={amountText}
+            value={amountShown}
             onChange={(e) => {
               setTyped(true);
               setAmountText(e.target.value);
@@ -386,7 +416,10 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
           return (
             <li key={o.id} className={on && !(share === 0 && !problem && amount !== null) ? undefined : "muted"}>
               <label style={{ display: "flex", gap: 10, alignItems: "center", minHeight: 32, cursor: "pointer", flexWrap: "wrap" }}>
-                {unpaidAll.length > 1 && (
+                {/* One open order needs no tick, unless it is the one
+                    left after its ticked neighbor was paid elsewhere:
+                    then the tick is the only way to put it in. */}
+                {(unpaidAll.length > 1 || !on) && (
                   <input
                     type="checkbox"
                     checked={on}
@@ -411,7 +444,17 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
           </li>
         )}
       </ul>
-      {picked === null && unpaidAll.length > MOST_AT_ONCE && (
+      {gone.length > 0 && (
+        <span role="status" style={{ fontWeight: 600, fontSize: 14 }}>
+          {gone.length === 1 ? gone[0] : `${gone.slice(0, -1).join(", ")} and ${gone[gone.length - 1]}`} {gone.length === 1 ? "was" : "were"} paid or changed on another screen, so {gone.length === 1 ? "it is" : "they are"} out of this payment. Check the amount before you record it.
+        </span>
+      )}
+      {gone.length === 0 && due !== seenDue && (
+        <span role="status" style={{ fontWeight: 600, fontSize: 14 }}>
+          What the ticked orders owe changed on another screen, from {money(seenDue / 100)} to {money(due / 100)}. Check the amount before you record it.
+        </span>
+      )}
+      {unpaidAll.length > MOST_AT_ONCE && unpaid.length === MOST_AT_ONCE && unpaid.every((o, i) => o.id === unpaidAll[i].id) && (
         <span className="muted" style={{ fontSize: 13.5 }}>
           The oldest {MOST_AT_ONCE} of {unpaidAll.length} open orders are ticked. One payment can cover {MOST_AT_ONCE}; record a second payment for the rest.
         </span>
@@ -691,6 +734,9 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
           a={a}
           onDone={(note) => {
             setChangeNote(note);
+            pull().catch(() => {});
+          }}
+          onLook={() => {
             pull().catch(() => {});
           }}
         />
