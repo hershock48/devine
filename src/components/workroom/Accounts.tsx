@@ -233,6 +233,16 @@ function invoiceText(a: Account, o: Order): string {
  * that never came in. Any other change to what the ticked orders owe (a
  * part payment, an edited ticket) is said too, with both figures, since
  * the figure on the Record button moved without anyone here touching it.
+ *
+ * SAVED AS SHOWN, OR NOT AT ALL (2026-12-23). The request says what each
+ * order owed on this screen, and the pay route refuses it by name if an
+ * order owes something else by then: the minute between two refreshes
+ * can no longer turn a preview into a share or a credit nobody saw, and
+ * a payment that landed with its answer lost cannot be recorded again by
+ * a second tap. Any refusal brings the list up to date at once. And an
+ * amount typed by hand, unlike one that follows the ticks, does not move
+ * with the list: when the list changes under it, Record waits until the
+ * person has changed the amount, ticked again, or said to keep it.
  */
 const MOST_AT_ONCE = 20;
 function AccountPayment({ a, onDone, onLook }: { a: Account; onDone: (note: string) => void; onLook: () => void }) {
@@ -283,6 +293,9 @@ function AccountPayment({ a, onDone, onLook }: { a: Account; onDone: (note: stri
             setSeenDue(owedOnIds(first));
             setTyped(false);
             setAmountText("");
+            // A check number left from a payment that was not recorded
+            // belongs to that check, not this one.
+            setCheckNo("");
             setError("");
             setOpen(true);
           }}
@@ -316,23 +329,42 @@ function AccountPayment({ a, onDone, onLook }: { a: Account; onDone: (note: stri
   });
   const shareOf = new Map(shares.map((x) => [x.o.id, x]));
   const over = left;
+  /** The list moved under an amount typed by hand. The figure was typed
+      against orders that have since changed, so Record waits until the
+      person has looked. An amount nobody typed follows the list. */
+  const moved = gone.length > 0 || due !== seenDue;
+  const hold = !problem && typed && moved;
+  const looked = () => {
+    setPicked(new Set(ticked));
+    setSeenDue(due);
+  };
   async function save() {
-    if (problem || amount === null) return;
+    if (problem || hold || amount === null) return;
     setBusy(true);
     setError("");
     try {
-      const reached = shares.filter((x) => x.share > 0).map((x) => x.o.id);
+      const paying = shares.filter((x) => x.share > 0);
+      const reached = paying.map((x) => x.o.id);
       const r = await fetch("/api/workroom/pay", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(reached.length >= 2 ? { ids: reached } : { id: reached[0] }), method: kind, amountCents: amount, checkNumber: kind === "check" ? checkNo.trim() : undefined }),
+        body: JSON.stringify({
+          ...(reached.length >= 2 ? { ids: reached } : { id: reached[0] }),
+          method: kind,
+          amountCents: amount,
+          // What each order owes on this screen: the route refuses the
+          // payment if one of them owes something else by now.
+          owedCents: Object.fromEntries(paying.map((x) => [x.o.id, x.owed])),
+          checkNumber: kind === "check" ? checkNo.trim() : undefined,
+        }),
       });
       const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string; receipts?: ReceiptLike[] } | null;
       if (!r.ok || !d?.ok) {
         setError(d?.error || "That did not save.");
-        // Refused because an order changed somewhere else: show the list
-        // as it stands now, not as it was when this pane opened.
-        if (r.status === 409) onLook();
+        // Whatever the reason, show the list as it stands now, not as it
+        // was when this pane opened: most refusals mean an order changed
+        // somewhere else, and a failure partway may have paid one.
+        onLook();
       } else {
         setOpen(false);
         setCheckNo("");
@@ -340,6 +372,9 @@ function AccountPayment({ a, onDone, onLook }: { a: Account; onDone: (note: stri
       }
     } catch {
       setError("The connection dropped. Reload the accounts and look before recording it again.");
+      // The payment may have been recorded with its answer lost: ask for
+      // the list now, so the pane shows it as soon as the line is back.
+      onLook();
     } finally {
       setBusy(false);
     }
@@ -371,6 +406,8 @@ function AccountPayment({ a, onDone, onLook }: { a: Account; onDone: (note: stri
             onChange={(e) => {
               setTyped(true);
               setAmountText(e.target.value);
+              // Typing a figure after the list moved is the look it waits for.
+              if (moved) looked();
             }}
             inputMode="decimal"
             disabled={busy}
@@ -459,15 +496,20 @@ function AccountPayment({ a, onDone, onLook }: { a: Account; onDone: (note: stri
           The oldest {MOST_AT_ONCE} of {unpaidAll.length} open orders are ticked. One payment can cover {MOST_AT_ONCE}; record a second payment for the rest.
         </span>
       )}
-      {(problem || error) && (
+      {(problem || error || hold) && (
         <span role="alert" style={{ fontWeight: 600, color: "var(--rose-ink)", fontSize: 14 }}>
-          {problem || error}
+          {problem || [error, hold ? `The list changed after this amount was typed. Change the amount, or tap Keep ${amount !== null ? money(amount / 100) : "it"}.` : ""].filter(Boolean).join(" ")}
         </span>
       )}
       <p style={{ margin: 0, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
-        <button type="button" className="btn btn--solid" disabled={busy || !!problem} onClick={save}>
+        <button type="button" className="btn btn--solid" disabled={busy || !!problem || hold} onClick={save}>
           {busy ? "Recording…" : `Record ${amount !== null && !problem ? money(amount / 100) : "it"}`}
         </button>
+        {hold && amount !== null && (
+          <button type="button" disabled={busy} onClick={looked} style={{ ...textButton, fontSize: 13.5, minHeight: 28 }}>
+            Keep {money(amount / 100)}
+          </button>
+        )}
         <button type="button" disabled={busy} onClick={() => setOpen(false)} style={{ ...textButton, fontSize: 13.5, color: "var(--muted)" }}>
           Never mind
         </button>
