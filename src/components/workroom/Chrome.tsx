@@ -21,6 +21,9 @@ import { SignInAgain } from "@/components/workroom/ui";
 
 const TABS = [
   { href: "/workroom", label: "Orders" },
+  // The driver's list (Katy, 2026-12-21): the day's deliveries as stops,
+  // in driving order. Second, because it is the board's other half.
+  { href: "/workroom/deliveries", label: "Deliveries" },
   { href: "/workroom/dashboard", label: "Dashboard" },
   // The end-of-day and end-of-month sheets (Katy, 2026-10-22).
   { href: "/workroom/reports", label: "Reports" },
@@ -125,7 +128,7 @@ export default function WorkroomChrome({ initialAuthed, initialOwner }: { initia
         .wr-chrome-in {
           max-width: 1080px; margin: 0 auto;
           padding: 8px 24px;
-          display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
+          display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
         }
         .wr-brand { display: flex; align-items: baseline; gap: 8px; flex: 0 0 auto; }
         .wr-shop { font-family: var(--serif); font-size: 19px; line-height: 1; }
@@ -133,9 +136,15 @@ export default function WorkroomChrome({ initialAuthed, initialOwner }: { initia
           font-size: 10px; font-weight: 700; letter-spacing: .16em;
           text-transform: uppercase; color: var(--muted);
         }
-        .wr-tabs { display: flex; gap: 18px; flex: 1 1 auto; flex-wrap: wrap; }
+        /* NINE TABS ON ONE LINE (2026-12-22, the Deliveries tab). At 12px
+           with .1em tracking and an 18px gap the ninth tab pushed "The shop"
+           and "Lock" onto a second line on every desktop screen, doubling
+           the bar. These sizes put brand, nine tabs, a Quotes badge and the
+           door out on one line inside the 1080 column. Measured, not
+           assumed: devine-harness/driver-header.mjs. */
+        .wr-tabs { display: flex; gap: 14px; flex: 1 1 auto; flex-wrap: wrap; }
         .wr-tabs a {
-          font-size: 12px; font-weight: 700; letter-spacing: .1em;
+          font-size: 11.5px; font-weight: 700; letter-spacing: .06em;
           text-transform: uppercase; text-decoration: none; color: var(--ink);
           padding: 9px 1px; border-bottom: 2px solid transparent; white-space: nowrap;
         }
@@ -147,7 +156,7 @@ export default function WorkroomChrome({ initialAuthed, initialOwner }: { initia
           background: var(--rose-ink); color: var(--paper);
           font-size: 10.5px; letter-spacing: 0; line-height: 1.5;
         }
-        .wr-right { display: flex; align-items: center; gap: 16px; flex: 0 0 auto; }
+        .wr-right { display: flex; align-items: center; gap: 14px; flex: 0 0 auto; }
         .wr-right a, .wr-right button {
           font-size: 12px; font-weight: 600; letter-spacing: .04em;
           color: var(--muted); text-decoration: none;
@@ -165,8 +174,18 @@ export default function WorkroomChrome({ initialAuthed, initialOwner }: { initia
           .wr-chrome-in { padding: 6px 20px; gap: 0 14px; }
           .wr-brand { order: 1; }
           .wr-right { order: 2; margin-left: auto; }
+          .wr-tabs { order: 3; width: 100%; gap: 8px; }
+          .wr-tabs a { font-size: 10px; letter-spacing: .03em; padding: 8px 1px; }
+        }
+        /* A tablet, or a narrow window: the tabs do not fit beside the brand
+           and the door out, so those two share the first line and the tabs
+           take the second, as on a phone. Before this the bar ran to three
+           lines here (brand, tabs, door out) and four with a ninth tab. */
+        @media (min-width: 700.01px) and (max-width: 1079.98px) {
+          .wr-chrome-in { gap: 0 16px; }
+          .wr-brand { order: 1; }
+          .wr-right { order: 2; margin-left: auto; }
           .wr-tabs { order: 3; width: 100%; gap: 10px; }
-          .wr-tabs a { font-size: 10px; letter-spacing: .05em; padding: 8px 1px; }
         }
       `}</style>
     </header>

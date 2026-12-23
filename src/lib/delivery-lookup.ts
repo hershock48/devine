@@ -22,11 +22,13 @@ import { milesNear } from "@/lib/delivery-table";
 
 export type DeliveryAddress = { street: string; town: string; zip: string };
 
+/** `at` is where the finder placed the address, when it placed it at one
+    spot: the driver's list orders its stops by it (findPlace below). */
 export type MilesFound =
-  | { ok: true; miles: number; matched: string }
+  | { ok: true; miles: number; matched: string; at?: { lat: number; lng: number } }
   /** address: the finder knows no such address. service: the finder did not
       answer. map: found, but not near a road we have miles for. */
-  | { ok: false; why: "address" | "service" | "map" };
+  | { ok: false; why: "address" | "service" | "map"; at?: { lat: number; lng: number } };
 
 const FINDER = "https://geocoding.geo.census.gov/geocoder/locations/address";
 /** The finder usually answers in a quarter of a second; a checkout waits
@@ -101,11 +103,12 @@ export async function findMiles(a: DeliveryAddress): Promise<MilesFound> {
       // found" and the zip sheet prices the delivery.
       const known = nears.flatMap((n) => (n ? [n.miles] : []));
       const apart = known.length > 1 ? Math.max(...known) - Math.min(...known) : 0;
+      const at = { lat: m.coordinates!.y as number, lng: m.coordinates!.x as number };
       found = apart > SAME_PLACE_MILES
         ? { ok: false, why: "address" }
         : near
-          ? { ok: true, miles: roundMiles(near.miles), matched: typeof m.matchedAddress === "string" ? m.matchedAddress : "" }
-          : { ok: false, why: "map" };
+          ? { ok: true, miles: roundMiles(near.miles), matched: typeof m.matchedAddress === "string" ? m.matchedAddress : "", at }
+          : { ok: false, why: "map", at };
     }
   } catch (err) {
     console.error("[devine] delivery miles: the address finder did not answer; priced by the zip sheet:", err instanceof Error ? err.message : err);
@@ -120,6 +123,35 @@ export async function findMiles(a: DeliveryAddress): Promise<MilesFound> {
   }
   m.set(key, { at: Date.now(), found });
   return found;
+}
+
+/**
+ * WHERE AN ADDRESS SITS ON THE MAP, for the driver's list (2026-12-22),
+ * which puts the day's stops in driving order. The same lookup that
+ * prices a delivery, so an address priced this morning is already
+ * remembered. "down" means the finder did not answer and is worth asking
+ * again later; null means it does not know the address, or knows two
+ * places for it.
+ */
+export async function findPlace(a: DeliveryAddress): Promise<{ lat: number; lng: number } | null | "down"> {
+  const found = await findMiles(a);
+  if (found.at) return found.at;
+  return !found.ok && found.why === "service" ? "down" : null;
+}
+
+/**
+ * The same answer when it can be had WITHOUT asking the finder: an address
+ * this server already looked up, or one with nothing to ask about (no
+ * house number, no zip). Undefined means the finder would have to be
+ * asked. For the stretch after the finder failed, when the driver's list
+ * leaves it alone but should still use what is already known.
+ */
+export function recallPlace(a: DeliveryAddress): { lat: number; lng: number } | null | undefined {
+  const street = streetForFinder(a.street);
+  if (!/\d/.test(street) || !/[a-z]/i.test(street) || !/^\d{5}$/.test(a.zip.trim())) return null;
+  const held = memo().get(keyOf(a));
+  if (!held || Date.now() - held.at >= REMEMBER_MS) return undefined;
+  return held.found.at ?? null;
 }
 
 /**
