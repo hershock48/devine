@@ -216,18 +216,39 @@ function invoiceText(a: Account, o: Order): string {
  * on the books; the preview says who gets what before anything is saved.
  * The pay route does the dealing (the same rule as one card for several
  * orders); twenty orders at a time is its limit, said here when it bites.
+ *
+ * WHICH ORDERS IT IS FOR (Katy, 2026-12-22, on Tribute's direct deposits:
+ * "It seems logical that they would pay in order but that doesn't always
+ * work that way"). Every open order has a tick. They start as before,
+ * the oldest ticked, so a payment that does run in order is one tap; a
+ * deposit for three orders out of the middle is those three ticked and
+ * the rest left alone. Only the ticked orders are sent to the pay route,
+ * oldest first among them, so nothing unticked is touched.
  */
+const MOST_AT_ONCE = 20;
 function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => void }) {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<"check" | "ach" | "manual">("check");
   const [amountText, setAmountText] = useState("");
+  /** The amount was typed by hand: ticking orders no longer rewrites it. */
+  const [typed, setTyped] = useState(false);
+  /** The ticked order ids once anyone has changed a tick; null is the
+      starting set, the oldest twenty. */
+  const [picked, setPicked] = useState<Set<string> | null>(null);
   const [checkNo, setCheckNo] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const unpaidAll = a.orders.filter((o) => owedOn(o) > 0).sort((x, y) => x.createdAt - y.createdAt);
-  const unpaid = unpaidAll.slice(0, 20);
+  const unpaid = picked ? unpaidAll.filter((o) => picked.has(o.id)) : unpaidAll.slice(0, MOST_AT_ONCE);
+  const ticked = new Set(unpaid.map((o) => o.id));
   const due = unpaid.reduce((s, o) => s + owedOn(o), 0);
-  if (unpaid.length === 0) return null;
+  if (unpaidAll.length === 0) return null;
+  const tick = (ids: string[]) => {
+    const next = new Set(ids);
+    setPicked(next);
+    setError("");
+    if (!typed) setAmountText((unpaidAll.filter((o) => next.has(o.id)).reduce((s, o) => s + owedOn(o), 0) / 100).toFixed(2));
+  };
   if (!open) {
     return (
       <p style={{ margin: "8px 0 0" }}>
@@ -235,7 +256,9 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
           type="button"
           className="btn"
           onClick={() => {
-            setAmountText((due / 100).toFixed(2));
+            setPicked(null);
+            setTyped(false);
+            setAmountText((unpaidAll.slice(0, MOST_AT_ONCE).reduce((s, o) => s + owedOn(o), 0) / 100).toFixed(2));
             setOpen(true);
           }}
         >
@@ -246,7 +269,17 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
   }
   const amount = parseDollars(amountText);
   const problem =
-    amount === null ? "Type the amount as a number, like 250 or 250.00." : amount <= 0 ? "The amount has to be more than zero." : amount > due + 500_000 ? `That is far more than the ${money(due / 100)} owed. Check the figure.` : "";
+    unpaid.length === 0
+      ? "Tick the orders this payment is for."
+      : unpaid.length > MOST_AT_ONCE
+        ? `One payment can cover ${MOST_AT_ONCE} orders, and ${unpaid.length} are ticked. Untick ${unpaid.length - MOST_AT_ONCE}, then record the rest as a second payment.`
+        : amount === null
+          ? "Type the amount as a number, like 250 or 250.00."
+          : amount <= 0
+            ? "The amount has to be more than zero."
+            : amount > due + 500_000
+              ? `That is far more than the ${money(due / 100)} owed. Check the figure.`
+              : "";
   // The route's own dealing, shown before it happens.
   let left = amount ?? 0;
   const shares = unpaid.map((o) => {
@@ -255,6 +288,7 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
     left -= share;
     return { o, owed, share };
   });
+  const shareOf = new Map(shares.map((x) => [x.o.id, x]));
   const over = left;
   async function save() {
     if (problem || amount === null) return;
@@ -302,7 +336,17 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center", fontSize: 14.5 }}>
         <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
           Amount
-          <input value={amountText} onChange={(e) => setAmountText(e.target.value)} inputMode="decimal" disabled={busy} aria-label="Payment amount, in dollars" style={{ ...field, width: 120, padding: "6px 10px" }} />
+          <input
+            value={amountText}
+            onChange={(e) => {
+              setTyped(true);
+              setAmountText(e.target.value);
+            }}
+            inputMode="decimal"
+            disabled={busy}
+            aria-label="Payment amount, in dollars"
+            style={{ ...field, width: 120, padding: "6px 10px" }}
+          />
         </label>
         {kind === "check" && (
           <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -310,31 +354,66 @@ function AccountPayment({ a, onDone }: { a: Account; onDone: (note: string) => v
             <input value={checkNo} onChange={(e) => setCheckNo(e.target.value)} inputMode="numeric" disabled={busy} aria-label="Check number" style={{ ...field, width: 120, padding: "6px 10px" }} />
           </label>
         )}
-        <span className="muted">of {money(due / 100)} owed</span>
+        <span className="muted">
+          of {money(due / 100)} owed{unpaid.length < unpaidAll.length ? ` on the ${unpaid.length} ticked` : ""}
+        </span>
       </div>
-      {!problem && amount !== null && (
-        <ul style={{ listStyle: "none", padding: 0, margin: 0, fontSize: 14, display: "grid", gap: 2 }}>
-          {shares.map(({ o, owed, share }) => (
-            <li key={o.id} style={{ display: "flex", justifyContent: "space-between", gap: 10 }} className={share === 0 ? "muted" : undefined}>
-              <span>
-                {o.number} · {o.date}
-                {o.recipient && o.recipient !== o.name ? ` · for ${o.recipient}` : ""}
-              </span>
-              <span style={{ whiteSpace: "nowrap" }}>
-                {share === 0 ? `not reached, ${money(owed / 100)} stays owed` : share < owed ? `${money(share / 100)} of ${money(owed / 100)}, ${money((owed - share) / 100)} stays owed` : `${money(share / 100)}, paid in full`}
-              </span>
-            </li>
-          ))}
-          {over > 0 && (
-            <li style={{ fontWeight: 600 }}>
-              {money(over / 100)} more than is owed: it stays on {shares[shares.length - 1].o.number} as credit, to apply to their next order.
-            </li>
-          )}
-        </ul>
+      {unpaidAll.length > 1 && (
+        <p style={{ margin: 0, fontSize: 14, display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center" }}>
+          <span>Tick the orders this payment is for. It fills them oldest first.</span>
+          <button type="button" disabled={busy} onClick={() => tick(unpaidAll.map((o) => o.id))} style={{ ...textButton, fontSize: 13.5, minHeight: 28 }}>
+            Tick all
+          </button>
+          <button type="button" disabled={busy} onClick={() => tick([])} style={{ ...textButton, fontSize: 13.5, minHeight: 28 }}>
+            Untick all
+          </button>
+        </p>
       )}
-      {unpaidAll.length > unpaid.length && (
+      <ul style={{ listStyle: "none", padding: 0, margin: 0, fontSize: 14, display: "grid", gap: 2 }}>
+        {unpaidAll.map((o) => {
+          const on = ticked.has(o.id);
+          const owed = owedOn(o);
+          const share = shareOf.get(o.id)?.share ?? 0;
+          const says = !on
+            ? `not in this payment, ${money(owed / 100)} owed`
+            : problem || amount === null
+              ? `${money(owed / 100)} owed`
+              : share === 0
+                ? `not reached, ${money(owed / 100)} stays owed`
+                : share < owed
+                  ? `${money(share / 100)} of ${money(owed / 100)}, ${money((owed - share) / 100)} stays owed`
+                  : `${money(share / 100)}, paid in full`;
+          return (
+            <li key={o.id} className={on && !(share === 0 && !problem && amount !== null) ? undefined : "muted"}>
+              <label style={{ display: "flex", gap: 10, alignItems: "center", minHeight: 32, cursor: "pointer", flexWrap: "wrap" }}>
+                {unpaidAll.length > 1 && (
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    disabled={busy}
+                    onChange={() => tick(unpaidAll.filter((x) => (x.id === o.id ? !on : ticked.has(x.id))).map((x) => x.id))}
+                    style={{ width: 18, height: 18, flex: "none" }}
+                  />
+                )}
+                <span style={{ flex: "1 1 200px", minWidth: 0, overflowWrap: "anywhere" }}>
+                  {o.number} · {o.date}
+                  {o.recipient && o.recipient !== o.name ? ` · for ${o.recipient}` : ""}
+                  {o.poNumber ? ` · PO ${o.poNumber}` : ""}
+                </span>
+                <span style={{ marginLeft: "auto" }}>{says}</span>
+              </label>
+            </li>
+          );
+        })}
+        {!problem && amount !== null && over > 0 && (
+          <li style={{ fontWeight: 600 }}>
+            {money(over / 100)} more than is owed: it stays on {shares[shares.length - 1].o.number} as credit, to apply to their next order.
+          </li>
+        )}
+      </ul>
+      {picked === null && unpaidAll.length > MOST_AT_ONCE && (
         <span className="muted" style={{ fontSize: 13.5 }}>
-          The oldest 20 of {unpaidAll.length} open orders are shown; record a second payment for the rest.
+          The oldest {MOST_AT_ONCE} of {unpaidAll.length} open orders are ticked. One payment can cover {MOST_AT_ONCE}; record a second payment for the rest.
         </span>
       )}
       {(problem || error) && (
