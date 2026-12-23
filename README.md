@@ -463,6 +463,71 @@ without an account.
 to public use. The delivery page carries it, in the "What delivery costs" note that
 appears with the switch on.
 
+## The driver's delivery list
+
+Katy, 2026-12-21, on the list of next builds: "Love the next builds." The first was
+a delivery list for the driver. It is the Deliveries tab, `/workroom/deliveries`,
+behind the staff PIN, built for a phone in the van and readable on the counter
+screen. `Print the list` puts the same stops on paper.
+
+**What is on a day's list.** Every delivery dated that day that is not canceled,
+on hold or removed. Today's list also carries anything dated earlier that never
+went out, marked late. Delivered stops sit below. It is read by the delivery date
+(`store.listDeliveryStops`), so flowers booked months ahead are on their day.
+
+**The order.** A suggestion: the shortest loop from the shop door and back,
+measured in a straight line between stops (`src/lib/workroom/route-order.ts`). It
+does not know rivers or one-way streets, and it never moves a stop for its "needed
+by" time; it marks the time and a person decides. `Up` and `Down` set an order by
+hand, kept on each order as `route: { day, pos }` and counted on that day only.
+`Go back to the suggested order` clears it.
+
+**Where an address is.** The same US Census address finder that prices a delivery
+by the mile places each address, once. The answer is kept on the order as `geo`,
+with the address it was found for, so a list that is open all day asks once and
+asks again only when the address changes. When the finder does not answer, the
+list leaves it alone for two minutes, says so, and puts the unplaced stops last;
+addresses this server already looked up (one priced that morning, or the same
+address on another order) are still placed meanwhile. One look at the list spends
+five seconds placing addresses at most; the rest are placed on the next look, a few
+seconds later.
+
+**The buttons.** `Directions` opens Google Maps to the address, never a name.
+`Open the route in Google Maps` hands over the stops in order, ten to a link
+(Google's limit; a phone without the Maps app keeps three). `Out the door` and
+`Delivered` are the board's own PATCH, so `Delivered` sends the one delivered
+email the board sends. `Delivered` asks how it was left first (handed to someone,
+at the door, at a front desk, and a few words), kept as `dropOff`. `Could not
+deliver` writes a try on the order (`attempts`) and leaves the stop where it is.
+`Marked by mistake?` puts a delivered stop back out; the email is not taken back,
+and delivering it again sends a second one (the board does the same).
+The board card shows the tries and how it was left.
+
+**A list that is behind.** The list is read once a minute and tapped from a van.
+Every status tap from it says which status the screen last saw (`from` on the
+PATCH), and the orders route answers 409 when the order has moved on, so a stale
+"Out the door" cannot bring back an order the shop canceled or reopen one another
+phone delivered. A tap asking for where the order already is answers ok and does
+nothing. The board sends no `from` and is unchanged. An edit saved from a form
+that was open while the driver tapped keeps the driver's three keys as the row
+holds them (they ride with the money keys in `replaceOrder`). `Up` and `Down`
+save one order at a time, the newest waiting behind the one in flight.
+
+**What it does not do.** No money on it, none taken. No photo of the delivery. An
+order nobody has marked Made cannot be delivered from the list: the Made tap asks
+who made it, and that stays on the Orders tab. No schema change: four keys on the
+order blob.
+
+**Known and left.** Two different "could not deliver" notes saved on one order in
+the same instant keep only one (the array is read, added to and written back). A
+note cannot be edited or removed once saved.
+
+**Tests.** `devine-harness/driver-check.mjs` (the route and its rules, no browser),
+`driver-ui.mjs` (a phone, the counter screen, paper, axe, widths),
+`driver-break.mjs` (23 stops, odd addresses, a slow finder, two screens, fast taps,
+a stale list, Back, blocked storage, the keyboard) and `driver-header.mjs` (the
+top bar at eleven widths).
+
 ## Before this becomes their site
 
 - [x] Launch day, 2026-10-14: the site moved to the root of her domain and the
