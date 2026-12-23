@@ -156,6 +156,11 @@ export async function chargeBoardOrder(
         between them instead of two. Derived by the caller from what makes
         the attempt unique: the card token, or "cash". */
     idempotencyKey?: string;
+    /** Optional. Runs once Square has the order and just before the
+        payment is sent, with Square's order id. The website's checkout
+        writes that id beside the order it is keeping aside; if this
+        throws, no payment is sent and nothing is charged. */
+    beforePayment?: (squareOrderId: string) => Promise<void>;
   },
 ) {
   // Square allows 45 characters; a card token alone is longer. The
@@ -225,16 +230,22 @@ export async function chargeBoardOrder(
     body.cash_details = { buyer_supplied_money: { amount: totalCents, currency: "USD" } };
   }
 
+  await opts.beforePayment?.(squareOrderId);
   let res: PaymentResponse;
   try {
     res = await square<PaymentResponse>(cfg, "POST", "/v2/payments", body);
   } catch (err) {
-    // Square answered (a decline, a refused key): a definite no, rethrown
-    // as is. Anything else is the wire failing after the request left.
-    if (err instanceof SquareError) throw err;
+    // Square answered no (a decline, a refused key): a definite no,
+    // rethrown as is. Anything else leaves the payment unknown: the wire
+    // failing after the request left, or Square answering that it broke
+    // or ran out of time (a 5xx, a 408), which says nothing about whether
+    // the card was charged first (2026-12-23; until then a 5xx read as
+    // "not charged").
+    if (err instanceof SquareError && err.status < 500 && err.status !== 408) throw err;
     throw new PaymentUnsureError(err);
   }
-  if (!res.payment?.id) throw new Error("Square did not return a payment.");
+  // An answer with no payment in it is no answer about the money.
+  if (!res.payment?.id) throw new PaymentUnsureError(new Error("Square did not return a payment."));
   return {
     paymentId: res.payment.id,
     orderId: squareOrderId,
@@ -243,4 +254,57 @@ export async function chargeBoardOrder(
     totalCents,
     feeCents,
   };
+}
+
+/* ---------------- asking Square about a payment we lost ---------------- */
+
+type OrderTendersResponse = { order?: { id?: string; reference_id?: string; tenders?: { id?: string; payment_id?: string }[] } };
+type OnePaymentResponse = { payment?: { id?: string; status?: string; total_money?: { amount?: number }; receipt_url?: string } };
+
+/** Long enough for Square to answer a read, short enough that a customer
+    waiting on the answer is not left hanging when it does not. */
+const LOOKUP_MS = 8000;
+
+/**
+ * WAS THIS ORDER PAID? Asked of Square by its own order id, for a payment
+ * whose answer never came back (the website's checkout, lib/web-held.ts).
+ * A payment made against an order sits on that order as a tender, and the
+ * tender names the payment.
+ *
+ *   paid   a completed payment is on the order: the money is the shop's
+ *   open   a payment is on the order and is not finished yet
+ *   none   Square has no payment on the order
+ *
+ * "none" is what Square says at this moment. A payment sent seconds ago
+ * may not be on the order yet, so the caller decides how long ago is long
+ * enough to believe it. Throws when Square cannot be asked at all, or
+ * answers with something that cannot be read (a 200 whose body did not
+ * arrive reads as an empty answer in `square()`, and an empty answer is
+ * not "no payment"). The caller then knows nothing either way.
+ *
+ * `referenceId` is the board id the Square order was made for, so the
+ * caller can tell its own order from one made under the same key for
+ * another.
+ */
+export type OrderPaymentState = { referenceId: string } & (
+  | { state: "paid"; paymentId: string; totalCents: number; receiptUrl: string }
+  | { state: "open" }
+  | { state: "none" }
+);
+
+export async function paymentOnOrder(cfg: ResolvedSquare, squareOrderId: string): Promise<OrderPaymentState> {
+  const { order } = await square<OrderTendersResponse>(cfg, "GET", `/v2/orders/${encodeURIComponent(squareOrderId)}`, undefined, LOOKUP_MS);
+  if (!order?.id) throw new Error("Square's answer about the order could not be read.");
+  const referenceId = order.reference_id ?? "";
+  const ids = [...new Set((order.tenders ?? []).map((t) => t.payment_id || t.id).filter((id): id is string => !!id))];
+  let open = false;
+  for (const id of ids) {
+    const { payment } = await square<OnePaymentResponse>(cfg, "GET", `/v2/payments/${encodeURIComponent(id)}`, undefined, LOOKUP_MS);
+    if (!payment?.id) throw new Error("Square's answer about the payment could not be read.");
+    if (payment.status === "COMPLETED") {
+      return { referenceId, state: "paid", paymentId: payment.id, totalCents: payment.total_money?.amount ?? 0, receiptUrl: payment.receipt_url ?? "" };
+    }
+    if (payment.status === "APPROVED" || payment.status === "PENDING") open = true;
+  }
+  return { referenceId, state: open ? "open" : "none" };
 }

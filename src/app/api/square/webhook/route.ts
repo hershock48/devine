@@ -5,6 +5,7 @@ import { square, type SquareConfig } from "@/lib/square/client";
 import { resolveSquare } from "@/lib/square/oauth";
 import { getStore, type SquareSale, type SquareSaleLine } from "@/lib/workroom/store";
 import { receiptsAfterPayment } from "@/lib/workroom/payment-receipt";
+import { confirmFromNotice } from "@/lib/web-held";
 
 /**
  * Sales in: Square calls this URL when a payment changes, and completed
@@ -30,6 +31,14 @@ import { receiptsAfterPayment } from "@/lib/workroom/payment-receipt";
  * "not for us" events return 200 (retrying them would change nothing) and
  * genuine processing failures return 500 on purpose, so the sale is not lost
  * to one cold Neon start. The store dedupes redeliveries by payment id.
+ *
+ * A WEBSITE ORDER WHOSE ANSWER WAS LOST IS FINISHED HERE (2026-12-23). The
+ * checkout keeps each card order aside before it charges (store.ts,
+ * HeldWebOrder). When Square took the money and the checkout never heard,
+ * this notice is the proof: the kept order goes onto the board as paid and
+ * its two emails are sent from here, awaited, before Square is answered.
+ * If the shop's ticket does not send, the answer is 500 so Square brings
+ * the notice again and the ticket is tried again.
  */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,6 +56,7 @@ type PaymentEvent = {
         created_at?: string;
         note?: string;
         total_money?: { amount?: number };
+        receipt_url?: string;
       };
     };
   };
@@ -179,6 +189,15 @@ export async function POST(req: Request) {
     const detail = payment.order_id
       ? await toLines(cfg, payment.order_id)
       : { lines: [], referenceId: "" };
+    // A website order still kept aside goes onto the board first, so the
+    // match below finds it and the sale is stored linked to it. A failure
+    // here throws to the 500 below: Square sends the notice again.
+    const fromWeb = await confirmFromNotice(detail.referenceId, {
+      id: payment.id,
+      orderId: payment.order_id ?? "",
+      totalCents: payment.total_money?.amount ?? 0,
+      receiptUrl: payment.receipt_url ?? "",
+    });
     const workroomOrderId = await matchWorkroomOrder(detail.referenceId, payment.note ?? "");
     const batch = workroomOrderId.startsWith("batch:");
     const sale: SquareSale = {
@@ -235,7 +254,8 @@ export async function POST(req: Request) {
           // A board order paid at the register gets its receipt too (any
           // order with an email, or on account; sendReceiptsFor decides).
           // A website order never reaches here: it is written with its
-          // payment already on it, so this payment is "known" below.
+          // payment already on it (by its checkout, or just above from the
+          // kept copy), so this payment is "known" below.
           await receiptsAfterPayment([workroomOrderId], payment.id);
         } else if (order && order.payment && order.status !== "hold") {
           const known = order.payment.squarePaymentId === payment.id || (order.topUps ?? []).some((t) => t.squarePaymentId === payment.id);
@@ -262,6 +282,14 @@ export async function POST(req: Request) {
       } catch (err) {
         console.error(`square webhook: sale ${payment.id} stored but order ${workroomOrderId} not marked paid`, err);
       }
+    }
+    if (fromWeb?.mail === "failed" || fromWeb?.mail === "pending") {
+      // On the board and stored; the shop's ticket did not send, or is in
+      // someone else's hands (the checkout's, most often) and they have
+      // not said it went. Not a 200: Square brings the notice again, and
+      // by then the emails are sent, or free to be sent from here.
+      console.error(`square webhook: website order ${fromWeb.number} is on the board but its ticket ${fromWeb.mail === "failed" ? "did not send" : "is not known to have sent"}; Square will retry`);
+      return NextResponse.json({ error: "Ticket not sent." }, { status: 500 });
     }
     return NextResponse.json({ ok: true });
   } catch (err) {

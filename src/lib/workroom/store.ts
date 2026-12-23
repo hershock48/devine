@@ -2,6 +2,7 @@ import "server-only";
 import { balanceCents, refundableCents, takeBackPayment } from "./derive";
 import { REPORT_PAGE_BYTES, toReportOrder, toReportSale, type ReportOrder, type ReportSale } from "./report-rows";
 import type { Category, Product } from "@/lib/catalog";
+import type { PricedOrder } from "@/lib/intake";
 
 /**
  * Workroom storage: orders, stem events, recipes.
@@ -464,6 +465,73 @@ export type SquareSaleLine = {
   totalCents: number;
 };
 
+/**
+ * A WEBSITE ORDER KEPT ASIDE WHILE ITS CARD IS CHARGED (2026-12-23).
+ *
+ * Until then a card order from the website existed only in the request
+ * that carried it. When Square took the money and its answer was lost on
+ * the way back, the customer had paid and the shop had nothing: no board
+ * row, no ticket email, only a sale in Square with nothing behind it.
+ *
+ * So the order is written here BEFORE Square is asked for money, in a
+ * table of its own that no workroom screen, report or list reads. It is
+ * not an order yet and the board cannot show it. It goes onto the board,
+ * once, when a payment for it is proven: by Square's answer, by Square's
+ * notice (the webhook), or by asking Square on the customer's next try
+ * (lib/web-held.ts). A card that was turned down closes its row, which
+ * never reaches the board.
+ */
+export type HeldWebOrder = {
+  /** The board id the order will have. It rides to Square as the
+      reference id, which is how Square's notice finds this row. */
+  id: string;
+  /** A hash of the payment key (the browser's attempt id and what is being
+      bought; api/order/route.ts). The customer's next try carries the same
+      key and finds the first try's order by it. */
+  key: string;
+  createdAt: number;
+  /** The order as priced, whole. The board row and both emails are written
+      from this, whoever confirms it. */
+  priced: PricedOrder;
+  /** What the card is charged for (items, tax, delivery), as Square is
+      told it. A second try sends Square exactly these again. */
+  chargeLines: { name: string; qty: number; each: number }[];
+  /** The delivery part of the charge, in cents; 0 on a pickup. */
+  deliveryCents: number;
+  /** The Convenience fee in the charge, in cents. */
+  feeCents: number;
+  /** What the card is asked for: the lines and the fee. */
+  totalCents: number;
+  /** Square's own order id, written just before a payment is sent, so the
+      payment can be looked for later. Absent means no payment was ever
+      sent for this row. */
+  squareOrderId?: string;
+  /** When the payment still being waited for was sent to Square: the last
+      one sent, unless that one is known to have made no payment (Square
+      refused it), and then the one before it. */
+  sentAt?: number;
+  /** Which request is working on this order now, and since when. One
+      request of an attempt at a time: a second press that arrives while
+      the first is still with Square waits its turn, so the two cannot
+      act on each other's stale reading of this row. A turn held longer
+      than a request can live is taken to be abandoned. */
+  turn?: { by: string; at: number };
+  /** Set when the attempt is known to have charged nothing (the card was
+      turned down, or its payment never arrived). The customer was told
+      "not charged" and the cart has started a new attempt; if this one
+      comes again it gets the same answer, and no payment is sent for it. */
+  closed?: number;
+  /** Set once the order is on the board. `totalCents` is what Square
+      took (absent on the first rows written, which read `totalCents`
+      above). */
+  confirmed?: { at: number; paymentId: string; receiptUrl: string; totalCents?: number };
+  /** The shop's ticket and the customer's copy: when someone took the job
+      of sending them, and whether the ticket went. One taker at a time,
+      so two confirmations of one order send one pair of emails. A taker
+      that has said nothing for ten minutes is taken to have stopped. */
+  mail?: { at: number; sent: boolean };
+};
+
 export type SquareSale = {
   /** Square's payment id. THE dedupe key: webhooks redeliver on any 5xx. */
   id: string;
@@ -810,6 +878,61 @@ type Store = {
      before go-live) was taken out on 2026-11-19: the shop is live, and it
      was the one control that could erase every real order. An order
      written up twice is hidden, not deleted (voided, above). */
+  /** createOrder, made once: true only for the call that wrote the row.
+      A website order can be confirmed from three places at the same moment
+      (Square's answer, Square's notice, the customer's next try), and one
+      of them puts it on the board. Who sends the emails is settled apart,
+      by claimHeldWebMail. */
+  createOrderOnce(o: WorkroomOrder): Promise<boolean>;
+  /** Keeps a website order aside before its card is charged (HeldWebOrder).
+      Written only when nothing is kept under the same key, and the answer
+      is the order now kept under it: this one, or the one an earlier try
+      of the same attempt left. */
+  holdWebOrder(h: HeldWebOrder): Promise<HeldWebOrder>;
+  getHeldWebOrder(id: string): Promise<HeldWebOrder | null>;
+  /** Takes the turn to work on a kept order (HeldWebOrder.turn) for the
+      request `by`, and answers with the row as it stands at that moment.
+      null when another request has it and took it at or after
+      `staleBefore`, or the row is gone. */
+  takeHeldWebTurn(id: string, by: string, at: number, staleBefore: number): Promise<HeldWebOrder | null>;
+  /** Gives the turn back, if `by` still has it. */
+  releaseHeldWebTurn(id: string, by: string): Promise<void>;
+  /** Written just before a payment is sent: Square's order id, the time,
+      and the order as the customer last sent it. False when the row is
+      gone, closed or already on the board, or `by` no longer has the
+      turn, and then no payment may be sent. */
+  stampHeldWebOrder(id: string, stamp: { squareOrderId: string; sentAt: number; priced: PricedOrder }, by: string): Promise<boolean>;
+  /** Marks the attempt as having charged nothing (HeldWebOrder.closed),
+      before the customer is told so. False for an order that is on the
+      board, or gone, or when `by` no longer has the turn (another
+      request has taken the order over and may have sent a payment). */
+  closeHeldWebOrder(id: string, at: number, by: string): Promise<boolean>;
+  /** Puts the time of the last send back to an earlier one, once the
+      payment sent at `sentAt` has its answer and made no payment (Square
+      refused it). The payment still being waited for is then the earlier
+      one, and the wait is counted from it. Only while the row still shows
+      `sentAt`. */
+  rewindHeldWebOrder(id: string, sentAt: number, to: number): Promise<boolean>;
+  /** Notes that the order is on the board now. The first note stands. */
+  confirmHeldWebOrder(id: string, c: { at: number; paymentId: string; receiptUrl: string; totalCents: number }): Promise<void>;
+  /** Takes the job of sending the order's two emails, marked with `at`.
+      True for one caller only, and only for an order that went onto the
+      board at or after `confirmedSince`: a ticket for last week's order
+      is worse than none. A job taken before `staleBefore` and never
+      reported on can be taken over: its taker stopped. */
+  claimHeldWebMail(id: string, at: number, confirmedSince: number, staleBefore: number): Promise<boolean>;
+  /** The report of whoever sent, or tried. Sent: nobody sends again. Not
+      sent: the job taken at `at` is free for the next proof to arrive
+      (the webhook does not answer Square with a 200 while the job is in
+      someone's hands unreported, so its notice comes again), unless
+      someone has taken it over. */
+  settleHeldWebMail(id: string, sent: boolean, at: number): Promise<void>;
+  /** Takes away a kept order nobody paid for. Never one that is on the
+      board, and only while its last send is still the one the caller read
+      (`sentAt`, null for none), so a payment sent in the same moment keeps
+      its row. True when the row went. A kept order is not an order: the
+      rule above about never deleting one stands. */
+  dropHeldWebOrder(id: string, sentAt: number | null): Promise<boolean>;
   addStemEvent(e: StemEvent): Promise<void>;
   listStemEvents(days: number): Promise<StemEvent[]>;
   /** Mis-keyed counts happen at 7am. A delete, not an edit: retyping five
@@ -917,6 +1040,7 @@ type Bag = {
   catalogCategories: Map<string, { category: Category; position: number }>;
   catalogPhotos: Map<string, { bytes: Buffer; w: number; h: number; updatedAt: number }>;
   drawer?: Map<string, DrawerCount>;
+  heldWeb?: Map<string, HeldWebOrder>;
 };
 
 function bag(): Bag {
@@ -1011,10 +1135,92 @@ const onFile = (days: number) => {
   return (o: WorkroomOrder) => !o.voided && (open(o) || o.createdAt >= since);
 };
 
+/** How long a kept website order stays. Thirty days for one that is on the
+    board (the row is then only how a late retry finds its order number)
+    and for one whose payment was sent and never proven either way: Square
+    sends its notice again for about a day, so by then nothing more can
+    come of it. One day for an order no payment was ever sent for, and
+    for one that was closed as not charged. */
+const HELD_DONE_MS = 30 * 86_400_000;
+const HELD_UNSENT_MS = 86_400_000;
+
 const memoryStore: Store = {
   backend: "memory",
   async createOrder(o) {
     bag().orders.set(o.id, o);
+  },
+  async createOrderOnce(o) {
+    if (bag().orders.has(o.id)) return false;
+    bag().orders.set(o.id, o);
+    return true;
+  },
+  async holdWebOrder(h) {
+    const b = bag();
+    const held = (b.heldWeb ??= new Map());
+    const now = Date.now();
+    for (const [id, x] of held) {
+      if (x.createdAt < now - HELD_DONE_MS || (!x.confirmed && (!x.squareOrderId || x.closed) && x.createdAt < now - HELD_UNSENT_MS)) held.delete(id);
+    }
+    const was = [...held.values()].find((x) => x.key === h.key);
+    if (was) return { ...was };
+    held.set(h.id, { ...h });
+    return { ...h };
+  },
+  async getHeldWebOrder(id) {
+    const h = bag().heldWeb?.get(id);
+    return h ? { ...h } : null;
+  },
+  async takeHeldWebTurn(id, by, at, staleBefore) {
+    const h = bag().heldWeb?.get(id);
+    if (!h || (h.turn && h.turn.by !== by && h.turn.at >= staleBefore)) return null;
+    h.turn = { by, at };
+    return { ...h };
+  },
+  async releaseHeldWebTurn(id, by) {
+    const h = bag().heldWeb?.get(id);
+    if (h?.turn?.by === by) delete h.turn;
+  },
+  async stampHeldWebOrder(id, stamp, by) {
+    const h = bag().heldWeb?.get(id);
+    if (!h || h.confirmed || h.closed || h.turn?.by !== by) return false;
+    Object.assign(h, stamp);
+    return true;
+  },
+  async closeHeldWebOrder(id, at, by) {
+    const h = bag().heldWeb?.get(id);
+    if (!h || h.confirmed || h.turn?.by !== by) return false;
+    h.closed = at;
+    return true;
+  },
+  async rewindHeldWebOrder(id, sentAt, to) {
+    const h = bag().heldWeb?.get(id);
+    if (!h || h.confirmed || h.sentAt !== sentAt) return false;
+    h.sentAt = to;
+    return true;
+  },
+  async confirmHeldWebOrder(id, c) {
+    const h = bag().heldWeb?.get(id);
+    if (h && !h.confirmed) h.confirmed = c;
+  },
+  async claimHeldWebMail(id, at, confirmedSince, staleBefore) {
+    const h = bag().heldWeb?.get(id);
+    if (!h || !h.confirmed || h.confirmed.at < confirmedSince) return false;
+    if (h.mail && (h.mail.sent || h.mail.at >= staleBefore)) return false;
+    h.mail = { at, sent: false };
+    return true;
+  },
+  async settleHeldWebMail(id, sent, at) {
+    const h = bag().heldWeb?.get(id);
+    if (!h) return;
+    if (sent) h.mail = { at, sent: true };
+    else if (h.mail && !h.mail.sent && h.mail.at === at) delete h.mail;
+  },
+  async dropHeldWebOrder(id, sentAt) {
+    const held = bag().heldWeb;
+    const h = held?.get(id);
+    if (!held || !h || h.confirmed || (h.sentAt ?? 0) !== (sentAt ?? 0)) return false;
+    held.delete(id);
+    return true;
   },
   async listOrders(days) {
     return [...bag().orders.values()].filter(onFile(days)).sort((a, b) => a.createdAt - b.createdAt);
@@ -1475,6 +1681,12 @@ async function pgPool(): Promise<PgPool> {
         day text PRIMARY KEY,
         data jsonb NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS web_held_orders (
+        id text PRIMARY KEY,
+        attempt_key text NOT NULL UNIQUE,
+        created_at bigint NOT NULL,
+        data jsonb NOT NULL
+      );
     `);
     g.__devinePgReady = schema()
       .catch((err: unknown) => {
@@ -1534,6 +1746,138 @@ const postgresStore: Store = {
       o.createdAt,
       JSON.stringify(o),
     ]);
+  },
+  async createOrderOnce(o) {
+    const pool = await pgPool();
+    // One statement: the row is written only if its id is not there yet,
+    // and RETURNING says whether this caller was the one who wrote it.
+    const r = await pool.query(
+      `INSERT INTO workroom_orders (id, status, created_at, data) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (id) DO NOTHING RETURNING id`,
+      [o.id, o.status, o.createdAt, JSON.stringify(o)],
+    );
+    return r.rows.length > 0;
+  },
+  async holdWebOrder(h) {
+    const pool = await pgPool();
+    const now = Date.now();
+    // Housekeeping first, and never in the way of the order: the two kinds
+    // of row nothing can come of any more (see HELD_DONE_MS).
+    await pool
+      .query(
+        `DELETE FROM web_held_orders
+         WHERE created_at < $1
+            OR (NOT (data ? 'confirmed') AND (NOT (data ? 'squareOrderId') OR data ? 'closed') AND created_at < $2)`,
+        [now - HELD_DONE_MS, now - HELD_UNSENT_MS],
+      )
+      .catch((err: unknown) => console.error("[devine] old kept website orders not cleared:", err));
+    // Written only when the key is free. Twice, because the row that held
+    // the key can be taken away (a kept order no payment was sent for
+    // giving way to a newer one, or the daily clearing) between the insert
+    // that found it there and the read that looked for it.
+    for (let turn = 0; turn < 2; turn++) {
+      const w = await pool.query(
+        `INSERT INTO web_held_orders (id, attempt_key, created_at, data) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (attempt_key) DO NOTHING RETURNING id`,
+        [h.id, h.key, h.createdAt, JSON.stringify(h)],
+      );
+      if (w.rows.length > 0) return h;
+      const was = await pool.query(`SELECT data FROM web_held_orders WHERE attempt_key = $1`, [h.key]);
+      if (was.rows[0]) return was.rows[0].data as HeldWebOrder;
+    }
+    throw new Error("A kept website order could be neither written nor read.");
+  },
+  async getHeldWebOrder(id) {
+    const pool = await pgPool();
+    const r = await pool.query(`SELECT data FROM web_held_orders WHERE id = $1`, [id]);
+    return r.rows[0] ? (r.rows[0].data as HeldWebOrder) : null;
+  },
+  async takeHeldWebTurn(id, by, at, staleBefore) {
+    const pool = await pgPool();
+    // One statement: of two requests asking at the same moment, one gets
+    // the row back and the other gets nothing.
+    const r = await pool.query(
+      `UPDATE web_held_orders SET data = data || jsonb_build_object('turn', $2::jsonb)
+       WHERE id = $1 AND (NOT (data ? 'turn') OR data->'turn'->>'by' = $3 OR (data->'turn'->>'at')::bigint < $4)
+       RETURNING data`,
+      [id, JSON.stringify({ by, at }), by, staleBefore],
+    );
+    return r.rows[0] ? (r.rows[0].data as HeldWebOrder) : null;
+  },
+  async releaseHeldWebTurn(id, by) {
+    const pool = await pgPool();
+    await pool.query(`UPDATE web_held_orders SET data = data - 'turn' WHERE id = $1 AND data->'turn'->>'by' = $2`, [id, by]);
+  },
+  async stampHeldWebOrder(id, stamp, by) {
+    const pool = await pgPool();
+    const r = await pool.query(
+      `UPDATE web_held_orders SET data = data || $2::jsonb
+       WHERE id = $1 AND NOT (data ? 'confirmed') AND NOT (data ? 'closed') AND data->'turn'->>'by' = $3 RETURNING id`,
+      [id, JSON.stringify(stamp), by],
+    );
+    return r.rows.length > 0;
+  },
+  async closeHeldWebOrder(id, at, by) {
+    const pool = await pgPool();
+    const r = await pool.query(
+      `UPDATE web_held_orders SET data = data || jsonb_build_object('closed', to_jsonb($2::bigint))
+       WHERE id = $1 AND NOT (data ? 'confirmed') AND data->'turn'->>'by' = $3 RETURNING id`,
+      [id, at, by],
+    );
+    return r.rows.length > 0;
+  },
+  async rewindHeldWebOrder(id, sentAt, to) {
+    const pool = await pgPool();
+    const r = await pool.query(
+      `UPDATE web_held_orders SET data = jsonb_set(data, '{sentAt}', to_jsonb($3::bigint))
+       WHERE id = $1 AND NOT (data ? 'confirmed') AND (data->>'sentAt')::bigint = $2 RETURNING id`,
+      [id, sentAt, to],
+    );
+    return r.rows.length > 0;
+  },
+  async confirmHeldWebOrder(id, c) {
+    const pool = await pgPool();
+    await pool.query(
+      `UPDATE web_held_orders SET data = data || jsonb_build_object('confirmed', $2::jsonb) WHERE id = $1 AND NOT (data ? 'confirmed')`,
+      [id, JSON.stringify(c)],
+    );
+  },
+  async claimHeldWebMail(id, at, confirmedSince, staleBefore) {
+    const pool = await pgPool();
+    // One statement, so of two confirmations at the same moment one gets
+    // the row back and the other gets nothing. A row with no `confirmed`
+    // makes the second line null, which is a no.
+    const r = await pool.query(
+      `UPDATE web_held_orders SET data = data || jsonb_build_object('mail', $2::jsonb)
+       WHERE id = $1 AND (data->'confirmed'->>'at')::bigint >= $3
+         AND (NOT (data ? 'mail') OR (data->'mail'->>'sent' = 'false' AND (data->'mail'->>'at')::bigint < $4))
+       RETURNING id`,
+      [id, JSON.stringify({ at, sent: false }), confirmedSince, staleBefore],
+    );
+    return r.rows.length > 0;
+  },
+  async settleHeldWebMail(id, sent, at) {
+    const pool = await pgPool();
+    if (sent) {
+      await pool.query(`UPDATE web_held_orders SET data = data || jsonb_build_object('mail', $2::jsonb) WHERE id = $1`, [id, JSON.stringify({ at, sent: true })]);
+    } else {
+      await pool.query(
+        `UPDATE web_held_orders SET data = data - 'mail'
+         WHERE id = $1 AND data->'mail'->>'sent' = 'false' AND (data->'mail'->>'at')::bigint = $2`,
+        [id, at],
+      );
+    }
+  },
+  async dropHeldWebOrder(id, sentAt) {
+    const pool = await pgPool();
+    // One statement, and only while the row is as the caller read it: not
+    // on the board, and no payment sent for it since.
+    const r = await pool.query(
+      `DELETE FROM web_held_orders
+       WHERE id = $1 AND NOT (data ? 'confirmed') AND COALESCE((data->>'sentAt')::bigint, 0) = $2 RETURNING id`,
+      [id, sentAt ?? 0],
+    );
+    return r.rows.length > 0;
   },
   async listOrders(days) {
     const pool = await pgPool();
