@@ -194,11 +194,19 @@ export async function POST(req: Request) {
     };
     await getStore().upsertSquareSale(sale);
 
+    // TIED BY HAND TO ANOTHER ORDER (register-tie.ts): the shop said which
+    // order this sale paid, and the store kept that tie just above. A note
+    // naming a different order must not pay that one as well, or one sale
+    // would sit on two orders. Read back only when there is an order to
+    // mark; a failed read marks as before.
+    const kept = workroomOrderId && !batch ? await getStore().getSquareSale(payment.id).catch(() => null) : null;
+    const tiedElsewhere = kept?.tied === "hand" && !!kept.workroomOrderId && kept.workroomOrderId !== workroomOrderId;
+
     // A linked sale marks its board order paid, unless the order already is
     // (our /pay route marks synchronously; this covers the register-rung
     // fallback and any race). Best effort: a failed mark is a log line, the
     // sale itself is already stored and Square must not redeliver over it.
-    if (workroomOrderId && !batch) {
+    if (workroomOrderId && !batch && !tiedElsewhere) {
       try {
         const order = await getStore().getOrder(workroomOrderId);
         // A held order is not chargeable (2026-10-12); a register ring

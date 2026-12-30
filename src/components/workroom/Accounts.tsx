@@ -6,6 +6,7 @@ import { balanceCents, collectedCents, grossPaidCents, isDeliveryLine, isTaxLine
 import { field, money, phoneKey, textButton, MemoryWarning, PinGate, RemoveDuplicate, SIGNED_IN_EVENT } from "@/components/workroom/ui";
 import PayControls, { ApplyCredit, ReversedNote, TakeBack, parseDollars } from "@/components/workroom/PayControls";
 import { receiptWord, receiptsWord, type ReceiptLike } from "@/lib/workroom/receipt-words";
+import { tiedPayments } from "@/lib/workroom/register-tie";
 
 /**
  * HOUSE ACCOUNTS (Katy, 2026-10-14, and the proposal's "who owes what"):
@@ -891,9 +892,12 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
                       order marked paid by hand (Katy, 2026-10-15: two "show
                       settled but haven't been paid"), so the mark can be taken
                       back right here and the order goes back to owing. */}
-                  {(owed > 0 || (o.status !== "canceled" && paidByHandOnly(o))) && (
+                  {(owed > 0 || (o.status !== "canceled" && (paidByHandOnly(o) || tiedPayments(o).length > 0))) && (
                     <PayControls
                       orderId={o.id}
+                      number={o.number}
+                      tied={tiedPayments(o).map((p) => ({ squarePaymentId: p.squarePaymentId ?? "", totalCents: p.totalCents, at: p.at }))}
+                      onNote={(said) => setChangeNote(said)}
                       subtotal={o.subtotal}
                       deliveryCents={zipFeeCentsToAppend(o)}
                       payment={o.payment}
