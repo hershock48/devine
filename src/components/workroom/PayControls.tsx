@@ -5,6 +5,7 @@ import type { ReceiptLike } from "@/lib/workroom/receipt-words";
 import { InitialsInput, field, isInitials, textButton } from "@/components/workroom/ui";
 import { loadSquareSdk, type SquareCard } from "@/lib/square/web-sdk";
 import { payWord } from "@/lib/workroom/derive";
+import { RegisterSwap, RegisterTie, RegisterUntie, TieNote, saleWhen, useRegisterSales } from "@/components/workroom/RegisterTie";
 
 /**
  * The money corner of an order card: a PAID badge once settled, otherwise
@@ -23,7 +24,7 @@ import { payWord } from "@/lib/workroom/derive";
  * it until the moment a card is in hand.
  */
 
-type Payment = { at: number; method: string; totalCents: number; feeCents: number; via?: string; checkNumber?: string; note?: string };
+type Payment = { at: number; method: string; totalCents: number; feeCents: number; via?: string; checkNumber?: string; note?: string; squarePaymentId?: string };
 
 const dollars = (c: number) => `$${(c / 100).toFixed(2)}`;
 /** "40", "40.5", "$1,200.00" to cents; null when it is not a money amount. */
@@ -105,8 +106,15 @@ export default function PayControls({
   refundedCents = 0,
   movedCents = 0,
   receiptsTo = [],
+  number = "",
+  tied = [],
   onPaid,
 }: {
+  /** The order's number, for the words of the register-sale links. */
+  number?: string;
+  /** register-tie.ts tiedPayments: the register sales tied to this order
+      by hand (Rung on the register), each of which can be untied. */
+  tied?: { squarePaymentId: string; totalCents: number }[];
   /** Where this order's payment receipts went (2026-12-01): undoing a
       paid mark that was receipted says so, to tell the customer. */
   receiptsTo?: string[];
@@ -133,7 +141,7 @@ export default function PayControls({
   batch?: { ids: string[]; count: number; totalCents: number; name: string; owed: { number: string; cents: number }[] };
   /** Open straight into card entry (the Quick sale panel's Take card,
       2026-10-14: the card is already in hand, so no second tap). */
-  start?: "idle" | "card";
+  start?: "idle" | "card" | "register";
   /** False hides "Pay part of it now": a walk-in pays in full. */
   partPay?: boolean;
   /** derive.ts paidByHandOnly: every payment on it was a by-hand mark, so
@@ -157,14 +165,14 @@ export default function PayControls({
       a card that must NOT be taken again. */
   /** receipts: what became of the receipt for this payment (2026-12-01),
       for the screen to say. Empty when none was due (no email anywhere). */
-  onPaid: (method?: "card" | "cash" | "manual", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null; receipts?: ReceiptLike[] }) => void;
+  onPaid: (method?: "card" | "cash" | "manual" | "register", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null; receipts?: ReceiptLike[] }) => void;
 }) {
   /** "one" or "all": which the buttons charge when a batch is offered. */
   const [scope, setScope] = useState<"one" | "all">("all");
   /** True after an unsure Square answer: the retry must send the same
       request, so the one/all choice is frozen until it is settled. */
   const [unsure, setUnsure] = useState(false);
-  const [mode, setMode] = useState<"idle" | "card" | "cash" | "manual" | "check" | "ach">(start);
+  const [mode, setMode] = useState<"idle" | "card" | "cash" | "manual" | "check" | "ach" | "register">(start);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   /** True once Square's card field is attached and typeable. The charge
@@ -209,11 +217,20 @@ export default function PayControls({
      Recorded for the books; a check never goes through Square. */
   const [checkText, setCheckText] = useState("");
   const [checkNo, setCheckNo] = useState("");
-  const openMode = (m: "card" | "cash" | "manual" | "check" | "ach") => {
+  /* What a tie or an untie just did (RegisterTie.tsx TieNote). */
+  const [tieNote, setTieNote] = useState("");
+  const openMode = (m: "card" | "cash" | "manual" | "check" | "ach" | "register") => {
     setChangeBack(null);
+    setTieNote("");
     if (m === "check") setCheckText((amount / 100).toFixed(2));
     setMode(m);
   };
+  /* RUNG ON THE REGISTER (Katy, 2026-12-29). While the by-hand pane is
+     open, the register sales that belong to no order are read, and one
+     for exactly this amount is pointed out: that is the money this mark
+     would count a second time. One order only, so not for a group. */
+  const waiting = useRegisterSales(orderId, "pay", mode === "manual" && !forAll);
+  const sameRing = mode === "manual" && !forAll && !part ? (waiting.sales ?? []).find((s) => s.cents === waiting.dueCents) : undefined;
   const checkCents = parseDollars(checkText);
   const checkError =
     mode !== "check"
@@ -438,6 +455,19 @@ export default function PayControls({
      money behind it in Square, so undoing it loses nothing; the order goes
      back to owed (and stays on its account). Card and cash never offer
      this: that money is real and is refunded from Square, not erased. */
+  /* A bare paid-another-way mark and nothing else: the one that may be
+     swapped for the register sale it stood for (the route checks again). */
+  const tieDone = (note: string) => {
+    setTieNote(note);
+    onPaid();
+  };
+  const swapMark = payment && handPaid && !payment.via && !paidInParts ? <RegisterSwap orderId={orderId} onDone={tieDone} /> : null;
+  const untie = (
+    <>
+      <RegisterUntie orderId={orderId} number={number || "this order"} payments={tied} onDone={tieDone} />
+      <TieNote note={tieNote} />
+    </>
+  );
   const undoMark = payment && handPaid ? (
     <p style={{ margin: "4px 0 0" }}>
       <button
@@ -471,6 +501,8 @@ export default function PayControls({
       <>
         {paidLine}
         {undoMark}
+        {swapMark}
+        {untie}
       </>
     );
   }
@@ -512,6 +544,7 @@ export default function PayControls({
     <div style={{ margin: "10px 0 0" }}>
       {paidLine}
       {undoMark}
+      {untie}
       {mode === "idle" && (
         <p style={{ margin: 0, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
           <button type="button" className="btn" onClick={() => openMode("card")}>
@@ -530,10 +563,18 @@ export default function PayControls({
           <button type="button" onClick={() => openMode("ach")} style={{ ...textButton, fontSize: 14 }}>
             Record a direct deposit
           </button>
-          {/* The escape hatch for money that moved outside the board (rung
-              at the register without the DV note, a check, an account
-              customer). Without it, orders paid off-system nag in the owed
-              section forever, which teaches staff to ignore the section. */}
+          {/* Money taken on the Square register (Katy, 2026-12-29): it is
+              in Square and in the day's figures already, as a walk-in
+              sale. Tying it to the order counts it once; marking the
+              order "Paid another way" counted it twice. */}
+          <button type="button" onClick={() => { if (batch) setScope("one"); openMode("register"); }} style={{ ...textButton, fontSize: 14 }}>
+            Rung on the register
+          </button>
+          {/* The escape hatch for money that moved outside the board and
+              outside Square (a trade, a gift certificate). Without it,
+              orders paid off-system nag in the owed section forever,
+              which teaches staff to ignore the section. Not for a ring at
+              the register any more: that is Rung on the register. */}
           <button type="button" onClick={() => openMode("manual")} style={{ ...textButton, fontSize: 13.5, color: "var(--muted)" }}>
             Paid another way
           </button>
@@ -543,7 +584,19 @@ export default function PayControls({
       {/* ONE CARD FOR ALL OF THEM (Kevin, 2026-10-14): the orders written
           up together for this customer, paid in one go, each marked paid
           with its share. The choice sits above whichever way is open. */}
-      {batch && mode !== "idle" && (
+      {mode === "register" && (
+        <RegisterTie
+          orderId={orderId}
+          as="pay"
+          onClose={close}
+          onTied={(t) => {
+            close();
+            onPaid("register", t.cents, { settled: t.afterCents <= 0, boardMissed: false, changeCents: null, receipts: t.receipts });
+          }}
+        />
+      )}
+
+      {batch && mode !== "idle" && mode !== "register" && (
         <p style={{ margin: "0 0 10px", display: "flex", gap: 18, flexWrap: "wrap", fontSize: 14.5 }}>
           <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <input type="radio" name={`pay-scope-${orderId}`} checked={scope === "all"} disabled={unsure} onChange={() => pickScope("all")} />
@@ -559,10 +612,20 @@ export default function PayControls({
       {mode === "manual" && (
         <>
           {partBlock}
+          {sameRing && (
+            <p role="status" style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--rose-ink)", display: "flex", gap: 12, alignItems: "baseline", flexWrap: "wrap" }}>
+              <span>
+                A {sameRing.kind} sale for {dollars(sameRing.cents)} was rung on the register {saleWhen(sameRing.at)}. If that is this order&rsquo;s money, marking it here would count it twice.
+              </span>
+              <button type="button" disabled={busy} onClick={() => { if (batch) setScope("one"); openMode("register"); }} style={{ ...textButton, fontSize: 14 }}>
+                Use Rung on the register
+              </button>
+            </p>
+          )}
           <p style={{ margin: 0, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
             <span style={{ fontSize: 14 }}>
-              Marks it paid without touching Square, for money the shop already has: a check in hand,
-              a ring at the register. Not for a customer who will pay later: that is{" "}
+              Marks it paid without touching Square, for money the shop already has that came no other way listed here. A card or cash taken on the Square register is{" "}
+              <strong>Rung on the register</strong>: Square already has that sale, and a mark here would count it twice. Not for a customer who will pay later: that is{" "}
               <strong>Put on account</strong> on the card, and it stays owed until the money comes.
             </span>
             <button type="button" className="btn btn--solid" disabled={busy || !!partError} onClick={() => pay("manual")}>

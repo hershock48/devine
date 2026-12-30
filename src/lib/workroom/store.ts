@@ -1,5 +1,6 @@
 import "server-only";
 import { balanceCents, refundableCents, takeBackPayment } from "./derive";
+import { planTie, planUntie, type TiePlan, type UntiePlan } from "./register-tie";
 import { REPORT_PAGE_BYTES, toReportOrder, toReportSale, type ReportOrder, type ReportSale } from "./report-rows";
 import type { Category, Product } from "@/lib/catalog";
 
@@ -108,6 +109,10 @@ export type OrderPayment = {
       number in its note (the webhook): real money in the drawer, never
       taken back as recorded by mistake. */
   rung?: boolean;
+  /** A register sale tied to the order by hand (register-tie.ts, Katy
+      2026-12-29), not by the webhook: a person made the link, so a
+      person may undo it. Square holds the money either way. */
+  tied?: boolean;
   checkNumber?: string;
   /** For a credit: where it came from ("Credit from order DV-..."). */
   note?: string;
@@ -471,6 +476,10 @@ export type SquareSale = {
       or by a DV number in the ring's note). Inventory skips linked sales:
       the board order's made-status is the single stem truth for them. */
   workroomOrderId?: string;
+  /** "hand": the link above was made on the board (Rung on the register),
+      not read from the sale itself. Kept when Square writes about the
+      payment again, since the sale carries nothing to find the order by. */
+  tied?: "hand";
   orderId: string;
   locationId: string;
   /** CARD, CASH, WALLET... Square's source_type, verbatim. Cash counts: the
@@ -826,6 +835,22 @@ type Store = {
   deleteQuote(id: string): Promise<void>;
   upsertSquareSale(s: SquareSale): Promise<void>;
   listSquareSales(days: number): Promise<SquareSale[]>;
+  getSquareSale(id: string): Promise<SquareSale | null>;
+  /** The register sales of the last `days` that belong to no order,
+      newest first: what Rung on the register offers. */
+  listUnlinkedSquareSales(days: number, limit: number): Promise<SquareSale[]>;
+  /** THE CLAIM for a tie made by hand: links the sale to the order only
+      while it belongs to none (or is already this order's by hand), in one
+      statement, so two screens cannot tie one sale to two orders. */
+  linkSquareSale(id: string, orderId: string): Promise<boolean>;
+  /** Lets go of a hand-made link, only while it is this order's. */
+  unlinkSquareSale(id: string, orderId: string): Promise<boolean>;
+  /** Writes the tie on the order (register-tie.ts planTie decides), only
+      if the order is still exactly as it was read; one more try when it
+      moved. The plan as written, or the refusal. */
+  tieRegisterPayment(id: string, s: SquareSale, as: "pay" | "mark"): Promise<TiePlan>;
+  /** Takes a hand-tied sale's payment off the order, compare-and-swap. */
+  untieRegisterPayment(id: string, saleId: string): Promise<UntiePlan>;
   /** FOR THE REPORT SHEETS: the register rings of the last `days` that
       belong to no board order (the walk-ins; a linked ring is counted
       through its order), paged like listReportOrders and without the
@@ -1219,12 +1244,51 @@ const memoryStore: Store = {
     bag().quotes.delete(id);
   },
   async upsertSquareSale(s) {
-    bag().squareSales.set(s.id, s);
+    const was = bag().squareSales.get(s.id);
+    bag().squareSales.set(s.id, was?.tied === "hand" ? { ...s, workroomOrderId: was.workroomOrderId, tied: "hand" } : s);
   },
   async listSquareSales(days) {
     return [...bag().squareSales.values()]
       .filter((s) => s.createdAt >= cutoff(days))
       .sort((a, b) => b.createdAt - a.createdAt);
+  },
+  async getSquareSale(id) {
+    return bag().squareSales.get(id) ?? null;
+  },
+  async listUnlinkedSquareSales(days, limit) {
+    return [...bag().squareSales.values()]
+      .filter((s) => !s.workroomOrderId && s.createdAt >= cutoff(days))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, limit);
+  },
+  async linkSquareSale(id, orderId) {
+    const s = bag().squareSales.get(id);
+    if (!s || !(!s.workroomOrderId || (s.workroomOrderId === orderId && s.tied === "hand"))) return false;
+    bag().squareSales.set(id, { ...s, workroomOrderId: orderId, tied: "hand" });
+    return true;
+  },
+  async unlinkSquareSale(id, orderId) {
+    const s = bag().squareSales.get(id);
+    if (!s || s.workroomOrderId !== orderId || s.tied !== "hand") return false;
+    const { workroomOrderId: _o, tied: _t, ...rest } = s;
+    void _o;
+    void _t;
+    bag().squareSales.set(id, rest);
+    return true;
+  },
+  async tieRegisterPayment(id, s, as) {
+    const o = bag().orders.get(id);
+    if (!o) return { ok: false, status: 404, error: "No such order." };
+    const plan = planTie(o, s, as);
+    if (plan.ok) bag().orders.set(id, plan.next);
+    return plan;
+  },
+  async untieRegisterPayment(id, saleId) {
+    const o = bag().orders.get(id);
+    if (!o) return { ok: false, status: 404, error: "No such order." };
+    const plan = planUntie(o, saleId);
+    if (plan.ok) bag().orders.set(id, plan.next);
+    return plan;
   },
   async listReportSales(days, before, limit) {
     const since = cutoff(days);
@@ -1938,11 +2002,84 @@ const postgresStore: Store = {
     const pool = await pgPool();
     // DO UPDATE, not DO NOTHING: Square redelivers on any non-2xx, and a
     // later delivery can carry a corrected payment. Same id, newest wins.
+    // EXCEPT A LINK MADE BY HAND (register-tie.ts): Square writes about a
+    // payment again (a refund in its dashboard is a payment.updated), and
+    // the sale itself names no order, so the newer copy would cut the tie
+    // and the money would be a walk-in again beside the order it paid.
     await pool.query(
-      `INSERT INTO square_sales (id, created_at, data) VALUES ($1, $2, $3)
-       ON CONFLICT (id) DO UPDATE SET data = $3`,
+      `INSERT INTO square_sales (id, created_at, data) VALUES ($1, $2, $3::jsonb)
+       ON CONFLICT (id) DO UPDATE SET data = CASE WHEN square_sales.data->>'tied' = 'hand'
+         THEN $3::jsonb || jsonb_build_object('workroomOrderId', square_sales.data->'workroomOrderId', 'tied', 'hand')
+         ELSE $3::jsonb END`,
       [s.id, s.createdAt, JSON.stringify(s)],
     );
+  },
+  async getSquareSale(id) {
+    const pool = await pgPool();
+    const r = await pool.query(`SELECT data FROM square_sales WHERE id = $1`, [id]);
+    return (r.rows[0]?.data as SquareSale | undefined) ?? null;
+  },
+  async listUnlinkedSquareSales(days, limit) {
+    const pool = await pgPool();
+    const r = await pool.query(
+      `SELECT data FROM square_sales WHERE created_at >= $1 AND COALESCE(data->>'workroomOrderId', '') = ''
+       ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT $2`,
+      [cutoff(days), limit],
+    );
+    return r.rows.map((row) => row.data as SquareSale);
+  },
+  async linkSquareSale(id, orderId) {
+    const pool = await pgPool();
+    const r = await pool.query(
+      `UPDATE square_sales SET data = data || jsonb_build_object('workroomOrderId', $2::text, 'tied', 'hand')
+       WHERE id = $1 AND (COALESCE(data->>'workroomOrderId', '') = '' OR (data->>'workroomOrderId' = $2::text AND data->>'tied' = 'hand'))
+       RETURNING id`,
+      [id, orderId],
+    );
+    return r.rows.length > 0;
+  },
+  async unlinkSquareSale(id, orderId) {
+    const pool = await pgPool();
+    const r = await pool.query(
+      `UPDATE square_sales SET data = (data - 'workroomOrderId') - 'tied'
+       WHERE id = $1 AND data->>'workroomOrderId' = $2::text AND data->>'tied' = 'hand' RETURNING id`,
+      [id, orderId],
+    );
+    return r.rows.length > 0;
+  },
+  async tieRegisterPayment(id, s, as) {
+    const pool = await pgPool();
+    let plan: TiePlan = { ok: false, status: 409, error: "That did not save: the order changed on another screen. Reload and look at the card." };
+    // Compare and swap, and one more look when the row moved in between.
+    for (let tries = 0; tries < 2; tries++) {
+      const r = await pool.query(`SELECT data FROM workroom_orders WHERE id = $1`, [id]);
+      const o = r.rows[0]?.data as WorkroomOrder | undefined;
+      if (!o) return { ok: false, status: 404, error: "No such order." };
+      plan = planTie(o, s, as);
+      if (!plan.ok) return plan;
+      const w = await pool.query(
+        `UPDATE workroom_orders SET data = $2::jsonb WHERE id = $1 AND data = $3::jsonb RETURNING id`,
+        [id, JSON.stringify(plan.next), JSON.stringify(o)],
+      );
+      if (w.rows.length) return plan;
+    }
+    return { ok: false, status: 409, error: "That did not save: the order changed on another screen. Reload and look at the card." };
+  },
+  async untieRegisterPayment(id, saleId) {
+    const pool = await pgPool();
+    for (let tries = 0; tries < 2; tries++) {
+      const r = await pool.query(`SELECT data FROM workroom_orders WHERE id = $1`, [id]);
+      const o = r.rows[0]?.data as WorkroomOrder | undefined;
+      if (!o) return { ok: false, status: 404, error: "No such order." };
+      const plan = planUntie(o, saleId);
+      if (!plan.ok) return plan;
+      const w = await pool.query(
+        `UPDATE workroom_orders SET data = $2::jsonb WHERE id = $1 AND data = $3::jsonb RETURNING id`,
+        [id, JSON.stringify(plan.next), JSON.stringify(o)],
+      );
+      if (w.rows.length) return plan;
+    }
+    return { ok: false, status: 409, error: "That did not change: the order moved on another screen. Reload and look at the card." };
   },
   async listSquareSales(days) {
     const pool = await pgPool();

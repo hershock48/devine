@@ -9,6 +9,8 @@ import { byMileOn, isMileLine, milesWords } from "@/lib/delivery-miles";
 import { INITIALS_ERROR, InitialsInput, field, isInitials, labelText, money, phoneKey, radio, textButton, todayISO, MemoryWarning, PinGate, RemoveDuplicate } from "@/components/workroom/ui";
 import { balanceCents, clock12, collectedCents, grossPaidCents, HISTORY_DAYS, isDeliveryLine, isTaxLine, normalizeVariety, owedNowCents, paidByHandOnly, paidInParts, payWord, printPaperFor, refundableCents, refundedCents, squareMoney, taxFor, waitingToPrint, zipFeeCentsToAppend, takeBackablePayments, creditOn } from "@/lib/workroom/derive";
 import PayControls, { ApplyCredit, CashTendered, ReversedNote, TakeBack, changeFor } from "@/components/workroom/PayControls";
+import { RegisterSwap, RegisterUntie, TieNote } from "@/components/workroom/RegisterTie";
+import { tiedPayments } from "@/lib/workroom/register-tie";
 import RefundControl from "@/components/workroom/Refund";
 import { DROP_OFF } from "@/lib/workroom/route-order";
 import { anyReceiptMissed, looksLikeEmail, QUICK_EMAIL_ERROR, receiptWord, receiptsWord, type ReceiptLike } from "@/lib/workroom/receipt-words";
@@ -62,8 +64,8 @@ type Order = {
   lines: Line[];
   subtotal: number;
   createdAt: number;
-  payment?: { at: number; method: string; via?: string; checkNumber?: string; note?: string; squarePaymentId: string; totalCents: number; feeCents: number; refundedAt?: number } | null;
-  topUps?: { at: number; method: string; via?: string; checkNumber?: string; note?: string; squarePaymentId: string; totalCents: number; feeCents: number }[];
+  payment?: { at: number; method: string; via?: string; checkNumber?: string; note?: string; squarePaymentId: string; totalCents: number; feeCents: number; refundedAt?: number; tied?: boolean } | null;
+  topUps?: { at: number; method: string; via?: string; checkNumber?: string; note?: string; squarePaymentId: string; totalCents: number; feeCents: number; tied?: boolean }[];
   refunds?: { at: number; cents: number; note: string; how?: string; kept?: boolean }[];
   reversedPayments?: { at: number; method: string; via?: string; checkNumber?: string; squarePaymentId: string; totalCents: number; feeCents: number; reversed: { at: number; by: string; note: string } }[];
   /** The customer's own PO number, and where the bill goes (2026-11-09). */
@@ -345,6 +347,29 @@ function EmailReceipt({ o }: { o: Order }) {
         </span>
       )}
     </p>
+  );
+}
+/** A bare "Paid another way" mark with nothing else on the order: the one
+    that may be swapped for the register sale it stood for (Katy,
+    2026-12-29; lib/workroom/register-tie.ts bareMark, which the route
+    checks again). */
+const isBareMark = (o: Order): boolean =>
+  !!o.payment && o.payment.method === "other" && !o.payment.via && !o.payment.squarePaymentId && !o.payment.refundedAt && !(o.topUps ?? []).length && !(o.refunds ?? []).length;
+/** On a finished row: swap a paid-another-way mark for the register sale
+    that was the money, and untie a sale tied to the wrong order. */
+function ClosedRegister({ o }: { o: Order }) {
+  const { refresh } = useContext(BoardCtx);
+  const [note, setNote] = useState("");
+  const done = (said: string) => {
+    setNote(said);
+    refresh();
+  };
+  return (
+    <>
+      {o.status !== "canceled" && isBareMark(o) && <RegisterSwap orderId={o.id} onDone={done} />}
+      <RegisterUntie orderId={o.id} number={o.number} payments={tiedPayments(o)} onDone={done} />
+      <TieNote note={note} />
+    </>
   );
 }
 /** A payment recorded by mistake, taken back from a finished row. */
@@ -1046,6 +1071,7 @@ function ClosedList({
                   </button>
                 </p>
               )}
+              <ClosedRegister o={o} />
               <ReversedNote reversed={o.reversedPayments ?? []} />
               {(!paidByHandOnly(o) || creditOn(o)) && <ClosedTakeBack o={o} />}
               {o.cardMessage && <p style={{ margin: 0, fontStyle: "italic", overflowWrap: "anywhere" }}>&ldquo;{o.cardMessage}&rdquo;</p>}
@@ -1977,6 +2003,8 @@ function OrderCard({
           refundedCents={refundedCents(o) - movedOf(o)}
           movedCents={movedOf(o)}
           batch={batch}
+          number={o.number}
+          tied={tiedPayments(o)}
           receiptsTo={(o.paymentReceipts ?? []).filter((r) => r.to).map((r) => r.to)}
           onPaid={(_m, _c, out) => onPaid(out?.changeCents ?? null, out?.receipts).catch(() => {})}
         />
@@ -3088,12 +3116,12 @@ type PlacedSale = {
   subtotal: number;
   /** "card" opens card entry straight off; "idle" shows the pay buttons
       again after a payment that did not take. */
-  start: "idle" | "card";
+  start: "idle" | "card" | "register";
   /** Why it is not paid yet, in words, or "" while the card is being keyed. */
   why: string;
   /** A payment that went through but did not finish the sale: a part
       payment (the rest is still due), or a charge the board missed. */
-  paid?: { method: "card" | "cash" | "manual"; cents: number; boardMissed: boolean };
+  paid?: { method: "card" | "cash" | "manual" | "register"; cents: number; boardMissed: boolean };
 };
 
 function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: () => void }) {
@@ -3104,7 +3132,7 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
       the counter all morning and retyping it is a question too. */
   const [takenBy, setTakenBy] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState<"" | "cash" | "card" | "manual">("");
+  const [busy, setBusy] = useState<"" | "cash" | "card" | "manual" | "register">("");
   const [placed, setPlaced] = useState<PlacedSale | null>(null);
   /** The last sale's one line, over the cleared panel. */
   const [done, setDone] = useState("");
@@ -3141,14 +3169,14 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
       board missed it. Only the first is "Done"; the other two keep the
       sale in the panel, with its pay buttons and the warning, so the
       rest is taken or the mark is made before the next customer. */
-  const finish = (method?: "card" | "cash" | "manual", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null; receipts?: ReceiptLike[] }) => {
+  const finish = (method?: "card" | "cash" | "manual" | "register", cents?: number, outcome?: { settled: boolean; boardMissed: boolean; changeCents: number | null; receipts?: ReceiptLike[] }) => {
     onChanged();
     const paidCents = cents ?? Math.round(m.total * 100);
     if (method && outcome && (!outcome.settled || outcome.boardMissed)) {
       setPlaced((cur) => cur && { ...cur, start: "idle", why: "", paid: { method, cents: paidCents, boardMissed: outcome.boardMissed } });
       return;
     }
-    const word = method === "manual" ? "paid another way" : method ?? "paid";
+    const word = method === "manual" ? "paid another way" : method === "register" ? "rung on the register" : method ?? "paid";
     // The change comes with the outcome, from whichever pane took the
     // cash (this panel's own button, or PayControls once the sale is on
     // the board), so one figure is computed for one payment.
@@ -3186,8 +3214,9 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
 
   /** Ring it up: the order goes on the board (done, unpaid), then is paid
       the chosen way. Cash and the by-hand mark go straight to the pay
-      route; a card opens card entry on the sale just placed. */
-  async function ring(method: "cash" | "card" | "manual") {
+      route; a card opens card entry on the sale just placed, and Rung on
+      the register opens the list of register sales to tie it to. */
+  async function ring(method: "cash" | "card" | "manual" | "register") {
     setError("");
     setDone("");
     const halfBuilt = lines.find((l) => l.byStems && canBuild(l) && (l.slug || l.custom.trim()) && !l.parts.some((pt) => pt.variety.trim() && Number(pt.stems) > 0));
@@ -3239,8 +3268,8 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
       }
       o = d.order;
       onChanged();
-      if (method === "card") {
-        setPlaced({ id: o.id, number: o.number, subtotal: o.subtotal, start: "card", why: "" });
+      if (method === "card" || method === "register") {
+        setPlaced({ id: o.id, number: o.number, subtotal: o.subtotal, start: method, why: "" });
         return;
       }
       const pr = await fetch("/api/workroom/pay", {
@@ -3287,7 +3316,9 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
                 ? `${money(placed.paid.cents / 100)} taken by ${placed.paid.method === "manual" ? "another way" : placed.paid.method}; ${money((Math.round(placed.subtotal * 100) - placed.paid.cents) / 100)} still due on ${placed.number} under Walk-in. Take the rest here.`
                 : placed.why
                   ? `${placed.number} is on the board under Walk-in, but it is not marked paid: ${placed.why}`
-                  : `${placed.number} is on the board under Walk-in. Take the card for ${money(placed.subtotal)}.`}
+                  : placed.start === "register"
+                    ? `${placed.number} is on the board under Walk-in. Pick the register sale for ${money(placed.subtotal)} below.`
+                    : `${placed.number} is on the board under Walk-in. Take the card for ${money(placed.subtotal)}.`}
           </p>
           {/* The card's own money corner, for this one order: a walk-in
               pays in full, so no part-payment link. After a part payment
@@ -3310,6 +3341,7 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
               subtotal={placed.subtotal}
               start={placed.start}
               partPay={false}
+              number={placed.number}
               payment={placed.paid ? { at: 0, method: placed.paid.method, totalCents: placed.paid.cents, feeCents: 0 } : undefined}
               balanceCents={placed.paid ? Math.round(placed.subtotal * 100) - placed.paid.cents : undefined}
               collectedCents={placed.paid ? placed.paid.cents : undefined}
@@ -3358,9 +3390,18 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
             <button type="button" className="btn" disabled={busy !== ""} onClick={() => ring("card")}>
               {busy === "card" ? "Saving…" : "Take card"}
             </button>
+            {/* Katy, 2026-12-29: a walk-in whose card went through the
+                Square register. The sale is tied to that register sale,
+                so it is counted once. */}
+            <button type="button" disabled={busy !== ""} onClick={() => ring("register")} style={{ ...textButton, fontSize: 14 }}>
+              {busy === "register" ? "Saving…" : "Rung on the register"}
+            </button>
             <button type="button" disabled={busy !== ""} onClick={() => ring("manual")} style={{ ...textButton, fontSize: 13.5, color: "var(--muted)" }}>
               {busy === "manual" ? "Marking…" : "Paid another way"}
             </button>
+          </p>
+          <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
+            Card or cash taken on the Square register? Use Rung on the register, so the sale is counted once. Paid another way on top of a register sale counts it twice.
           </p>
         </>
       )}

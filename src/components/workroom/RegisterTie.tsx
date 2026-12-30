@@ -1,0 +1,268 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReceiptLike } from "@/lib/workroom/receipt-words";
+import { textButton } from "@/components/workroom/ui";
+import { site } from "@/lib/site";
+
+/**
+ * RUNG ON THE REGISTER (Katy, 2026-12-29): the pane that ties an order to
+ * the Square register sale that paid it, so the money is counted once.
+ * See lib/workroom/register-tie.ts for the rule and api/workroom/rings
+ * for the route. Two uses:
+ *
+ *   as="pay"   on an order that still owes: the sale becomes its payment.
+ *   as="mark"  on an order marked "Paid another way": the sale takes the
+ *              mark's place (only a sale of the mark's exact amount).
+ *
+ * The list is the register sales that belong to no order. Those for the
+ * amount the order is looking for come first, since that is nearly always
+ * the one; a sale for a different amount is behind a link, and says what
+ * it would leave before it is tied. A sale takes about a minute to arrive
+ * from Square, so the pane looks again by itself while it is open.
+ */
+
+export type RegisterSale = { id: string; at: number; kind: "cash" | "card"; cents: number; what: string; afterCents: number };
+export type Tied = { kind: "first" | "topUp" | "convert" | "known"; cents: number; afterCents: number; receipts?: ReceiptLike[] };
+
+const dollars = (c: number) => `$${(c / 100).toFixed(2)}`;
+const day = (ms: number) => new Intl.DateTimeFormat("en-CA", { timeZone: site.timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
+/** "today, 2:14 PM" or "Mon, Dec 28, 2:14 PM", on the shop's clock. */
+export const saleWhen = (ms: number): string => {
+  const time = new Date(ms).toLocaleTimeString("en-US", { timeZone: site.timeZone, hour: "numeric", minute: "2-digit" });
+  return day(ms) === day(Date.now()) ? `today, ${time}` : `${new Date(ms).toLocaleDateString("en-US", { timeZone: site.timeZone, weekday: "short", month: "short", day: "numeric" })}, ${time}`;
+};
+/** What tying a sale of another amount would leave, in a sentence. */
+const leaves = (s: RegisterSale, dueCents: number): string =>
+  s.afterCents > 0
+    ? `${dollars(s.afterCents)} would still be due on the order.`
+    : s.afterCents < 0
+      ? `${dollars(-s.afterCents)} would show as owed back to the customer.`
+      : s.cents > dueCents
+        ? `${dollars(s.cents - dueCents)} more than the order: the extra stays with the register sale, as a tip or a round-up.`
+        : "";
+
+/** How long the pane keeps looking by itself, and how often. */
+const LOOK_EVERY_MS = 6000;
+const LOOKS = 50;
+/** A sale for a different amount is only offered this far back. */
+const OTHER_DAYS = 7;
+
+/** The register sales an order could be tied to, re-read while `active`. */
+export function useRegisterSales(orderId: string, as: "pay" | "mark", active: boolean) {
+  const [sales, setSales] = useState<RegisterSale[] | null>(null);
+  const [dueCents, setDueCents] = useState(0);
+  const [error, setError] = useState("");
+  const [looking, setLooking] = useState(false);
+  const alive = useRef(true);
+  const look = useCallback(async () => {
+    setLooking(true);
+    try {
+      const r = await fetch(`/api/workroom/rings?id=${encodeURIComponent(orderId)}&as=${as}`, { cache: "no-store" });
+      const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string; dueCents?: number; sales?: RegisterSale[] } | null;
+      if (!alive.current) return;
+      if (!r.ok || !d?.ok) {
+        setError(d?.error || "The register sales did not load.");
+        return;
+      }
+      setError("");
+      setDueCents(Number(d.dueCents) || 0);
+      setSales(d.sales ?? []);
+    } catch {
+      if (alive.current) setError("The connection dropped, so the register sales did not load.");
+    } finally {
+      if (alive.current) setLooking(false);
+    }
+  }, [orderId, as]);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!active) return;
+    look();
+    let n = 0;
+    const t = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (++n > LOOKS) return clearInterval(t);
+      look();
+    }, LOOK_EVERY_MS);
+    return () => clearInterval(t);
+  }, [active, look]);
+  return { sales, dueCents, error, looking, look };
+}
+
+export function RegisterTie({ orderId, as, onTied, onClose }: { orderId: string; as: "pay" | "mark"; onTied: (t: Tied) => void; onClose: () => void }) {
+  const { sales, dueCents, error: loadError, looking, look } = useRegisterSales(orderId, as, true);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [others, setOthers] = useState(false);
+  const exact = (sales ?? []).filter((s) => s.cents === dueCents);
+  const since = Date.now() - OTHER_DAYS * 86_400_000;
+  const other = (sales ?? []).filter((s) => s.cents !== dueCents && s.at >= since);
+
+  async function tie(s: RegisterSale) {
+    if (busy) return;
+    if (s.cents !== dueCents && !window.confirm(`That sale is ${dollars(s.cents)} and the order owes ${dollars(dueCents)}. ${leaves(s, dueCents)} Use it anyway?`)) return;
+    setBusy(s.id);
+    setError("");
+    try {
+      const r = await fetch("/api/workroom/rings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: orderId, saleId: s.id, as }) });
+      const d = (await r.json().catch(() => null)) as ({ ok?: boolean; error?: string } & Partial<Tied>) | null;
+      if (!r.ok || !d?.ok) {
+        setError(d?.error || "That did not save.");
+        // The list may be what changed (the sale tied on another screen).
+        look();
+        return;
+      }
+      onTied({ kind: d.kind ?? "first", cents: d.cents ?? s.cents, afterCents: d.afterCents ?? 0, receipts: d.receipts });
+    } catch {
+      setError("The connection dropped, so this may or may not have saved. Tap the sale again: it is never counted twice.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const row = (s: RegisterSale, note: string) => (
+    <li key={s.id} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", padding: "8px 0", borderTop: "1px solid var(--line)" }}>
+      <span style={{ flex: "1 1 220px", minWidth: 0, overflowWrap: "anywhere", fontSize: 14.5 }}>
+        <strong>{dollars(s.cents)}</strong> {s.kind}, {saleWhen(s.at)}
+        {s.what ? <span className="muted"> · {s.what}</span> : null}
+        {note ? <span style={{ display: "block", fontSize: 13.5, color: "var(--rose-ink)" }}>{note}</span> : null}
+      </span>
+      <button type="button" className="btn" disabled={busy !== ""} onClick={() => tie(s)} aria-label={`Use the ${dollars(s.cents)} ${s.kind} sale from ${saleWhen(s.at)}`}>
+        {busy === s.id ? "Saving…" : "Use this sale"}
+      </button>
+    </li>
+  );
+
+  return (
+    <div className="panel" style={{ margin: "8px 0 0", padding: 12, display: "grid", gap: 8 }}>
+      <strong style={{ fontSize: 14.5 }}>Rung on the register</strong>
+      <span style={{ fontSize: 14 }}>
+        {as === "pay"
+          ? "For a card or cash already taken on the Square register. Pick that sale and the order is paid with it, so the money is counted once."
+          : "If this order's money was taken on the Square register, pick that sale. It takes the place of the paid mark, so the money is counted once."}
+      </span>
+      {sales === null && !loadError ? (
+        <span role="status" className="muted" style={{ fontSize: 14 }}>
+          Looking for register sales…
+        </span>
+      ) : null}
+      {sales !== null && exact.length > 0 && <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>{exact.map((s) => row(s, ""))}</ul>}
+      {sales !== null && exact.length === 0 && (
+        <p role="status" style={{ margin: 0, fontSize: 14, display: "flex", gap: 12, alignItems: "baseline", flexWrap: "wrap" }}>
+          <span>
+            No register sale for {dollars(dueCents)} is waiting{as === "pay" ? " yet" : ""}. A sale shows here about a minute after it is rung.
+          </span>
+          <button type="button" disabled={looking} onClick={() => look()} style={{ ...textButton, fontSize: 14 }}>
+            {looking ? "Looking…" : "Look again"}
+          </button>
+        </p>
+      )}
+      {as === "pay" && sales !== null && other.length > 0 && (
+        others ? (
+          <>
+            <span style={{ fontSize: 14, fontWeight: 600 }}>Register sales for a different amount, last {OTHER_DAYS} days</span>
+            <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>{other.map((s) => row(s, leaves(s, dueCents)))}</ul>
+          </>
+        ) : (
+          <p style={{ margin: 0 }}>
+            <button type="button" onClick={() => setOthers(true)} style={{ ...textButton, fontSize: 13.5, textAlign: "left" }}>
+              Rung for a different amount? Show the other register sales
+            </button>
+          </p>
+        )
+      )}
+      {(error || loadError) && (
+        <span role="alert" style={{ fontWeight: 600, color: "var(--rose-ink)", fontSize: 14 }}>
+          {error || loadError}
+        </span>
+      )}
+      <p style={{ margin: 0 }}>
+        <button type="button" disabled={busy !== ""} onClick={onClose} style={{ ...textButton, fontSize: 13.5, color: "var(--muted)" }}>
+          Never mind
+        </button>
+      </p>
+    </div>
+  );
+}
+
+/** What a tie or an untie just did, said on the card. The caller holds
+    the words: the link that made them goes away with the change (a mark
+    that was swapped offers no swap), and would take its message along. */
+export function TieNote({ note }: { note: string }) {
+  if (!note) return null;
+  return (
+    <p role="status" style={{ margin: "4px 0 0", fontSize: 14, fontWeight: 600 }}>
+      {note}
+    </p>
+  );
+}
+
+/** "Rung on the register? Tie it", under a paid-another-way mark: opens
+    the pane above in its mark-swapping use. */
+export function RegisterSwap({ orderId, onDone }: { orderId: string; onDone: (note: string) => void }) {
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <p style={{ margin: "4px 0 0" }}>
+        <button type="button" onClick={() => setOpen(true)} style={{ ...textButton, fontSize: 13, color: "var(--muted)", textAlign: "left" }}>
+          Rung on the register? Tie it to that sale
+        </button>
+      </p>
+    );
+  }
+  return (
+    <RegisterTie
+      orderId={orderId}
+      as="mark"
+      onClose={() => setOpen(false)}
+      onTied={(t) => {
+        setOpen(false);
+        onDone(`Tied to the ${dollars(t.cents)} register sale. It is counted once now.`);
+      }}
+    />
+  );
+}
+
+/** Tied to the wrong sale: one link per hand-tied payment on the order. */
+export function RegisterUntie({ orderId, number, payments, onDone }: { orderId: string; number: string; payments: { squarePaymentId: string; totalCents: number }[]; onDone: (note: string) => void }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  async function untie(saleId: string, cents: number) {
+    if (busy) return;
+    if (!window.confirm(`Untie the ${dollars(cents)} register sale from ${number}? The order owes it again, and the sale goes back to the day's walk-in sales. Nothing in Square changes.`)) return;
+    setBusy(saleId);
+    setError("");
+    try {
+      const r = await fetch("/api/workroom/rings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: orderId, saleId, untie: true }) });
+      const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!r.ok || !d?.ok) setError(d?.error || "That did not change.");
+      else onDone(`Untied. ${number} owes ${dollars(cents)} again, and the register sale is a walk-in sale again.`);
+    } catch {
+      setError("The connection dropped. Reload and look at the card before trying again.");
+    } finally {
+      setBusy("");
+    }
+  }
+  if (!payments.length && !error) return null;
+  return (
+    <>
+      {payments.map((p) => (
+        <p key={p.squarePaymentId} style={{ margin: "4px 0 0" }}>
+          <button type="button" disabled={busy !== ""} onClick={() => untie(p.squarePaymentId, p.totalCents)} style={{ ...textButton, fontSize: 13, color: "var(--muted)" }}>
+            {busy === p.squarePaymentId ? "Untying…" : `Tied to the wrong register sale${payments.length > 1 ? ` (${dollars(p.totalCents)})` : ""}? Undo`}
+          </button>
+        </p>
+      ))}
+      {error && (
+        <p role="alert" style={{ margin: "4px 0 0", fontSize: 14, fontWeight: 600, color: "var(--rose-ink)" }}>
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
