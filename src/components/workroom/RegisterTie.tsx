@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReceiptLike } from "@/lib/workroom/receipt-words";
 import { textButton } from "@/components/workroom/ui";
 import { site } from "@/lib/site";
+import { TIE_OTHER_DAYS } from "@/lib/workroom/register-tie";
 
 /**
  * RUNG ON THE REGISTER (Katy, 2026-12-29): the pane that ties an order to
@@ -22,7 +23,7 @@ import { site } from "@/lib/site";
  * from Square, so the pane looks again by itself while it is open.
  */
 
-export type RegisterSale = { id: string; at: number; kind: "cash" | "card"; cents: number; what: string; afterCents: number };
+export type RegisterSale = { id: string; at: number; kind: "cash" | "card"; cents: number; what: string; afterCents: number; started?: boolean };
 export type Tied = { kind: "first" | "topUp" | "convert" | "known"; cents: number; afterCents: number; receipts?: ReceiptLike[] };
 
 const dollars = (c: number) => `$${(c / 100).toFixed(2)}`;
@@ -39,18 +40,21 @@ const leaves = (s: RegisterSale, dueCents: number): string =>
     : s.afterCents < 0
       ? `${dollars(-s.afterCents)} would show as owed back to the customer.`
       : s.cents > dueCents
-        ? `${dollars(s.cents - dueCents)} more than the order: the extra stays with the register sale, as a tip or a round-up.`
+        ? `${dollars(s.cents - dueCents)} more than the order: the extra stays with the register sale, as a tip or a round-up. One register sale ties to one order only, so if it also paid for another order, do not use it here.`
         : "";
 
 /** How long the pane keeps looking by itself, and how often. */
 const LOOK_EVERY_MS = 6000;
 const LOOKS = 50;
 /** A sale for a different amount is only offered this far back. */
-const OTHER_DAYS = 7;
+const OTHER_DAYS = TIE_OTHER_DAYS;
+/** A tie that was started on this order and never finished. */
+const STARTED = "Started on this order and not finished. Use it to finish, so it is counted.";
 
 /** The register sales an order could be tied to, re-read while `active`. */
 export function useRegisterSales(orderId: string, as: "pay" | "mark", active: boolean) {
   const [sales, setSales] = useState<RegisterSale[] | null>(null);
+  const [more, setMore] = useState(false);
   const [dueCents, setDueCents] = useState(0);
   const [error, setError] = useState("");
   const [looking, setLooking] = useState(false);
@@ -59,7 +63,7 @@ export function useRegisterSales(orderId: string, as: "pay" | "mark", active: bo
     setLooking(true);
     try {
       const r = await fetch(`/api/workroom/rings?id=${encodeURIComponent(orderId)}&as=${as}`, { cache: "no-store" });
-      const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string; dueCents?: number; sales?: RegisterSale[] } | null;
+      const d = (await r.json().catch(() => null)) as { ok?: boolean; error?: string; dueCents?: number; sales?: RegisterSale[]; more?: boolean } | null;
       if (!alive.current) return;
       if (!r.ok || !d?.ok) {
         setError(d?.error || "The register sales did not load.");
@@ -68,6 +72,7 @@ export function useRegisterSales(orderId: string, as: "pay" | "mark", active: bo
       setError("");
       setDueCents(Number(d.dueCents) || 0);
       setSales(d.sales ?? []);
+      setMore(!!d.more);
     } catch {
       if (alive.current) setError("The connection dropped, so the register sales did not load.");
     } finally {
@@ -91,17 +96,19 @@ export function useRegisterSales(orderId: string, as: "pay" | "mark", active: bo
     }, LOOK_EVERY_MS);
     return () => clearInterval(t);
   }, [active, look]);
-  return { sales, dueCents, error, looking, look };
+  return { sales, more, dueCents, error, looking, look };
 }
 
 export function RegisterTie({ orderId, as, onTied, onClose }: { orderId: string; as: "pay" | "mark"; onTied: (t: Tied) => void; onClose: () => void }) {
-  const { sales, dueCents, error: loadError, looking, look } = useRegisterSales(orderId, as, true);
+  const { sales, more, dueCents, error: loadError, looking, look } = useRegisterSales(orderId, as, true);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [others, setOthers] = useState(false);
-  const exact = (sales ?? []).filter((s) => s.cents === dueCents);
+  // A tie started on this order and never finished is always in the first
+  // list, whatever its amount or age: it is on no sheet until it is.
+  const exact = (sales ?? []).filter((s) => s.cents === dueCents || s.started);
   const since = Date.now() - OTHER_DAYS * 86_400_000;
-  const other = (sales ?? []).filter((s) => s.cents !== dueCents && s.at >= since);
+  const other = (sales ?? []).filter((s) => s.cents !== dueCents && !s.started && s.at >= since);
 
   async function tie(s: RegisterSale) {
     if (busy) return;
@@ -151,7 +158,7 @@ export function RegisterTie({ orderId, as, onTied, onClose }: { orderId: string;
           Looking for register sales…
         </span>
       ) : null}
-      {sales !== null && exact.length > 0 && <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>{exact.map((s) => row(s, ""))}</ul>}
+      {sales !== null && exact.length > 0 && <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>{exact.map((s) => row(s, s.started ? STARTED : ""))}</ul>}
       {sales !== null && exact.length === 0 && (
         <p role="status" style={{ margin: 0, fontSize: 14 }}>
           No register sale for {dollars(dueCents)} is waiting{as === "pay" ? " yet" : ""}. A sale shows here about a minute after it is rung.
@@ -170,6 +177,11 @@ export function RegisterTie({ orderId, as, onTied, onClose }: { orderId: string;
             </button>
           </p>
         )
+      )}
+      {more && (
+        <span className="muted" style={{ fontSize: 13.5 }}>
+          There are more register sales than fit in this list, so an older one may be missing. Call Glazed Web if the sale is not here.
+        </span>
       )}
       {(error || loadError) && (
         <span role="alert" style={{ fontWeight: 600, color: "var(--rose-ink)", fontSize: 14 }}>

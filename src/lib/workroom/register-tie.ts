@@ -37,6 +37,9 @@ import type { OrderPayment, SquareSale, WorkroomOrder } from "./store";
 
 /** How far back an unmatched register sale is offered for tying. */
 export const TIE_DAYS = 45;
+/** A sale for a different amount than the order owes is a guess, so it is
+    only offered this far back. */
+export const TIE_OTHER_DAYS = 7;
 
 const usd = (c: number) => `$${(c / 100).toFixed(2)}`;
 
@@ -103,7 +106,14 @@ export function planTie(o: WorkroomOrder, s: SquareSale, as: "pay" | "mark"): Ti
     if (mark.totalCents !== s.totalCents) {
       return no(409, `The paid mark on ${o.number} is for ${usd(mark.totalCents)} and that register sale is ${usd(s.totalCents)}. Undo the mark first, then use Rung on the register.`);
     }
-    const payment = record(Math.round(o.subtotal * 100));
+    // THE TICKET THE MARK PAID is the mark's own amount (a mark is made for
+    // what the order owed), not the ticket as it stands today. A fee taken
+    // off since then is money owed back, and the register's balance rule
+    // (derive.ts balanceCents) only sees it against the ticket as it was:
+    // with today's ticket here the swap would wipe "$10 to give back" off
+    // the card. The sale is the mark's exact amount, so there is no tip to
+    // tell apart.
+    const payment = record(mark.totalCents);
     const next: WorkroomOrder = { ...o, payment };
     return { ok: true, kind: "convert", next, payment, afterCents: balanceCents(next) };
   }

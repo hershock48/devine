@@ -213,7 +213,7 @@ const ordinal = (n: number) => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n 
 /** The whole board, for the two things a card needs from beyond itself:
     the same customer's other orders (credit moved between them), and a
     refresh after a refund or a credit is recorded. */
-const BoardCtx = createContext<{ orders: Order[]; refresh: () => void }>({ orders: [], refresh: () => {} });
+const BoardCtx = createContext<{ orders: Order[]; refresh: () => void; say: (text: string) => void }>({ orders: [], refresh: () => {}, say: () => {} });
 /** The Accounts tab's grouping, for two orders: the business when either
     has one, else the phone, else the name. A walk-in is nobody. */
 const sameCustomer = (a: Order, b: Order): boolean => {
@@ -358,10 +358,13 @@ const isBareMark = (o: Order): boolean =>
 /** On a finished row: swap a paid-another-way mark for the register sale
     that was the money, and untie a sale tied to the wrong order. */
 function ClosedRegister({ o }: { o: Order }) {
-  const { refresh } = useContext(BoardCtx);
+  const { refresh, say } = useContext(BoardCtx);
   const [note, setNote] = useState("");
+  // Said under the row, and at the top of the board too: an untied order
+  // owes again, so its row leaves this list and takes the line with it.
   const done = (said: string) => {
     setNote(said);
+    say(said);
     refresh();
   };
   return (
@@ -770,7 +773,7 @@ export default function Board({ initialAuthed }: { initialAuthed: boolean }) {
   }
 
   return (
-    <BoardCtx.Provider value={{ orders, refresh: () => { pull().catch(() => {}); } }}>
+    <BoardCtx.Provider value={{ orders, refresh: () => { pull().catch(() => {}); }, say: (text) => setNotice(text) }}>
       {/* Page identity only. Getting anywhere else is the shared chrome's job
           (components/workroom/Chrome.tsx). */}
       <h1>Orders</h1>

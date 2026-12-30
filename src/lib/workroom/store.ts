@@ -838,7 +838,11 @@ type Store = {
   getSquareSale(id: string): Promise<SquareSale | null>;
   /** The register sales of the last `days` that belong to no order,
       newest first: what Rung on the register offers. */
-  listUnlinkedSquareSales(days: number, limit: number): Promise<SquareSale[]>;
+  listUnlinkedSquareSales(days: number, limit: number, cents?: number): Promise<SquareSale[]>;
+  /** The register sales claimed by hand for this order, whether or not
+      the order carries them yet: a tie that stopped between its two
+      writes is found here, so the same tap can finish it. */
+  listHandTiedSquareSales(orderId: string): Promise<SquareSale[]>;
   /** THE CLAIM for a tie made by hand: links the sale to the order only
       while it belongs to none (or is already this order's by hand), in one
       statement, so two screens cannot tie one sale to two orders. */
@@ -1255,11 +1259,14 @@ const memoryStore: Store = {
   async getSquareSale(id) {
     return bag().squareSales.get(id) ?? null;
   },
-  async listUnlinkedSquareSales(days, limit) {
+  async listUnlinkedSquareSales(days, limit, cents) {
     return [...bag().squareSales.values()]
-      .filter((s) => !s.workroomOrderId && s.createdAt >= cutoff(days))
+      .filter((s) => !s.workroomOrderId && s.createdAt >= cutoff(days) && (cents === undefined || s.totalCents === cents))
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, limit);
+  },
+  async listHandTiedSquareSales(orderId) {
+    return [...bag().squareSales.values()].filter((s) => s.workroomOrderId === orderId && s.tied === "hand");
   },
   async linkSquareSale(id, orderId) {
     const s = bag().squareSales.get(id);
@@ -2019,12 +2026,23 @@ const postgresStore: Store = {
     const r = await pool.query(`SELECT data FROM square_sales WHERE id = $1`, [id]);
     return (r.rows[0]?.data as SquareSale | undefined) ?? null;
   },
-  async listUnlinkedSquareSales(days, limit) {
+  async listUnlinkedSquareSales(days, limit, cents) {
     const pool = await pgPool();
+    // The amount is compared as JSON, so a row with no number in it is
+    // simply not a match (a cast would stop the whole list).
     const r = await pool.query(
       `SELECT data FROM square_sales WHERE created_at >= $1 AND COALESCE(data->>'workroomOrderId', '') = ''
+         AND ($3::int IS NULL OR data->'totalCents' = to_jsonb($3::int))
        ORDER BY created_at DESC, id COLLATE "C" DESC LIMIT $2`,
-      [cutoff(days), limit],
+      [cutoff(days), limit, cents ?? null],
+    );
+    return r.rows.map((row) => row.data as SquareSale);
+  },
+  async listHandTiedSquareSales(orderId) {
+    const pool = await pgPool();
+    const r = await pool.query(
+      `SELECT data FROM square_sales WHERE data->>'workroomOrderId' = $1::text AND data->>'tied' = 'hand' ORDER BY created_at DESC LIMIT 50`,
+      [orderId],
     );
     return r.rows.map((row) => row.data as SquareSale);
   },
