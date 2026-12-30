@@ -48,7 +48,8 @@ with the shop reachable beside it.
 | `src/components/Bloom.tsx` | The generated botanical print, for products with no photograph yet. Down to six products (see "Where the photographs come from") plus one decorative use on the workshops page. **Delete this file when the last photo lands.** |
 | `src/app/demo/**` | The site. Home, shop, 8 category pages, 57 product pages, weddings, sympathy, greening, delivery, workshops, about, cart. |
 | `src/lib/intake.ts` | Order intake. Server-side pricing from the catalog (a client-supplied total is a number a customer chose), the shop's plain-text ticket, the customer's copy (one receipt per sale, a section per order when several were written up together), the refund note (2026-10-14: sent once when a canceled order's payment is marked refunded on the board), and the SMTP send with its three honest states. The long comment at the top says why a failed send is told to the customer rather than swallowed, deliberately diverging from glaze.md's contact-form rule. |
-| `src/app/api/order/route.ts` | The one route with a side effect, and two shapes of order since 2026-09-01. UNPAID (the default): the ticket email is the order. 200 sent, 400 bad order, 503 mail unconfigured, 502 send failed, and a sent order also lands on the workroom board. PAID BY CARD (payload carries a Square token, pickup only, behind `CHECKOUT_CARDS`): the charge is the order. Price, charge through the shop's Square with the board id as reference, store the board row already paid, then email; a failed charge returns 402 and nothing persists. The cart is honest about each. |
+| `src/app/api/order/route.ts` | The one route with a side effect, and two shapes of order since 2026-09-01. UNPAID (the default): the ticket email is the order. 200 sent, 400 bad order, 503 mail unconfigured, 502 send failed, and a sent order also lands on the workroom board. PAID BY CARD (payload carries a Square token, behind `CHECKOUT_CARDS`): the charge is the order. Price, keep the order aside, charge through the shop's Square with the board id as reference, put the board row on already paid, then email; a declined card returns 402 and the kept order is closed, never reaching the board. The cart is honest about each. |
+| `src/lib/web-held.ts` | **A website card order, from kept aside to on the board** (2026-12-23). `confirmHeld` writes the board row once and gives the two emails one sender, whoever has the proof of payment: the checkout's own answer from Square, Square's notice, or asking Square on the customer's next try. See "A card order is kept aside before the charge" under Traps. |
 | `src/app/api/checkout/config/route.ts` | What the public checkout needs to draw a card field: Square application id, location, environment. Unauthenticated on purpose (both ids are public by design) and empty unless `CHECKOUT_CARDS` is literally `on` and Square is connected. |
 | `src/lib/occasions.ts` | One list, two importers: the form renders it, the intake validates against it. Alone because `intake.ts` is server-only and `CartView` is a client component. |
 | `src/lib/seasons.ts` | **The seasonal engine.** The demo turns with the calendar on its own: four premade seasons (accent color, hero copy, the homepage's featured six) and the flower holidays highlighted as each approaches (Valentine's, Easter, Mother's Day, Sweetest Day, Thanksgiving, Christmas). Every date is computed, never stored, on the shop's own timezone; the demo tree renders per request so the calendar can never freeze at build time. Seasonal copy and picks are ours, on the checklist for the owner to veto. |
@@ -277,9 +278,80 @@ homepage hero, shop-3 the homepage band, shop-2 greening, shop-1 about.
   sent or not, so nothing is ever only in a failed email.
 - **A card-paid order anchors on the charge, not the email.** After a successful Square
   charge the response must be ok even if SMTP hiccups: the money moved, and the board
-  row plus the Square sale are the record. Before the charge, nothing persists. Card
-  payment is pickup only until the delivery fee question is fully closed, because
-  charging a total a fee might later change would be the checkout lying.
+  row plus the Square sale are the record.
+- **A card order is kept aside before the charge** (2026-12-23). Before then nothing
+  was written until Square answered, so a payment Square took whose answer was lost on
+  the way back left the shop with nothing: no board row, no ticket, no customer copy,
+  only a sale in Square. Now the priced order is written first, to `web_held_orders`,
+  a table nothing in the workroom reads, and it goes onto the board when a payment
+  for it is proven (`src/lib/web-held.ts`). Three things prove one: Square's answer
+  to the charge, Square's notice of the payment (the webhook, which is what saves the
+  order when the customer has gone), and asking Square when the customer presses the
+  button again. Rules that keep it honest:
+  - **No payment id from Square, no board row.** A kept order nobody paid for never
+    shows on the board, in a report or in a list. A declined card closes it
+    (`closed` on the row): the cart is told "not charged" and starts a new attempt,
+    and if the old attempt comes again, because the cart never heard that answer,
+    it gets the same answer and no payment is sent for it.
+  - **One request of an attempt at a time** (`turn` on the row, `takeHeldWebTurn`).
+    A customer whose connection drops presses again while the first request is still
+    with Square. Two requests working one kept order from what each read a moment
+    ago could undo each other, one saying "not charged" while the other's payment
+    was on its way. So the second waits about six seconds for the first, then reads
+    the row afresh; if the first is still going it answers 502 "still working on
+    your first try" and sends Square nothing. A payment is sent only by the request
+    that has the turn, and "not charged" is written only by it. A turn held for
+    six minutes is taken to be abandoned (`TURN_MS`). That is longer than a
+    request can live: Vercel's limit for a function is five minutes unless a
+    project raises it, and this one does not. If it ever does, raise `TURN_MS`
+    past it. Square's notice does not need the turn: a payment that is proven
+    goes onto the board whoever is working.
+  - **Only a COMPLETED payment is a paid order.** An answer from Square with the
+    payment in any other live state puts nothing on the board; the notice does when
+    it completes.
+  - **The board row is written once and the emails have one sender**
+    (`createOrderOnce`, `claimHeldWebMail` in the store), so the checkout, the
+    notice and a retry arriving together make one order, one ticket, one copy.
+  - **"Not charged" is said only when it is known.** After a lost answer the next
+    try asks Square first, and if Square shows no payment the card is tried again
+    under the same key, which Square will not charge twice. What no try is told,
+    until two minutes after the unanswered payment was sent (`SETTLE_MS` in the
+    order route), is "not charged", whatever became of its own card: the cart
+    starts a new attempt after "not charged", and a first payment still on its way
+    would then be a second charge. Inside the two minutes the answer is "still
+    waiting".
+  - **An answer from Square that cannot be read is not "no payment".**
+    `paymentOnOrder` throws on one, and the caller then knows nothing either way.
+  - **A second try is sent to Square exactly as the first was** (same board id, same
+    number, same lines), so Square hands back the order it has. The payment key rule
+    is unchanged.
+  - **An attempt Square knows and the site kept no order for is answered 409**, "we
+    could not tell, please call", every time and never "not charged". That is an
+    attempt begun before orders were kept aside, or one whose kept order was since
+    cleared. It shows in one of two ways: Square refuses the order itself as a
+    reused key, or the Square order it hands back was made for another board id
+    (`reference_id`).
+  - **The webhook does not answer 200 while the shop's ticket is unsent and still
+    due.** If its own send fails it answers 500. If someone else has the emails in
+    hand (the checkout, a moment ahead of the notice) it waits a few seconds for
+    them to say how it went, and answers 500 if they have not, so Square brings
+    the notice again and the emails are sent then if they still have not gone.
+    "Sent" means the shop's ticket went, as `sendOrder` has always counted it;
+    the customer's copy failing does not bring the notice back. Emails are due for
+    a day after the order went onto the board. Emails whose sender was cut off
+    mid-send are taken over by the next proof after ten minutes, and a customer's
+    retry of an order already on the board sends them if they have not gone.
+  - **Cards switched off answers 400, not 503**, in the paid path, and the route
+    answers no 503 on that path at all. A 503 for a card can then only be the host
+    turning the request away, and the cart (`CartView`, submit) keeps its attempt
+    through one while an earlier send is unanswered. Forgetting it there would
+    make the next press a second payment.
+  - A Square 5xx or 408 on the payment is "may have been charged", not "not charged",
+    at the board's card charge as well as the website's (`chargeBoardOrder`).
+  - Kept orders are cleared after 30 days; one no payment was ever sent for, or one
+    closed as not charged, after a day. If Square's notice never comes and the
+    customer never tries again, a paid order stays kept. Nothing sweeps for those
+    yet.
 - **An off-list delivery zip warns and still submits** on the pay-on-call path.
   ZipCheck's rule: a near miss is a phone call, not a wall. The ticket carries a flag
   line instead. The card path is stricter: a zip must be on the fee sheet and the
@@ -420,7 +492,8 @@ and `Delivery (49017)` the next time. Three rules keep that from costing anyone:
   way the delivery priced that time. With the switch off the key is unchanged.
 - The cart keeps its attempt id while a payment is unanswered, even when the next
   reply is "the delivery price changed" (`unsureRef` in `CartView.tsx`). The press
-  after that is answered "already went through" if the first one did.
+  after that is told the order is in, at the price the first payment paid, if the
+  first one went through.
 - A street the finder knows as two places ("500 Michigan Ave" with no East or
   West) is priced by the sheet when the two would not price alike
   (`SAME_PLACE_MILES` in `src/lib/delivery-lookup.ts`).

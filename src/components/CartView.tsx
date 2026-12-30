@@ -544,9 +544,13 @@ export default function CartView() {
         unsureRef.current = false;
         setOutcome({ state: "sent", number: body.number, paid: body.paid });
         clear();
-      } else if (res.status === 400 || res.status === 402 || res.status === 503) {
+      } else if (res.status === 400 || res.status === 402 || (res.status === 503 && !(cardPayload && unsureRef.current))) {
         // A definite no to THIS send: it charged nothing, the server says
-        // why, and the next try is a new attempt. One case keeps the
+        // why, and the next try is a new attempt. (A 503 for a card while
+        // an earlier send is unanswered is left to the "unsure" branch
+        // below: the order route never answers one on the card path, so it
+        // is the host turning the request away, and forgetting the attempt
+        // there would let the next press pay a second time.) One case keeps the
         // attempt: an earlier send of it went unanswered (the card "may or
         // may not have been charged") and this one was stopped before the
         // card processor was asked (a 400: the delivery priced differently

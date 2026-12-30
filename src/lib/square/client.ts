@@ -65,6 +65,10 @@ export async function square<T>(
   method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
   body?: unknown,
+  /** Give up after this long. Only for a read someone is waiting on (the
+      check after a lost payment answer): a payment itself is never cut
+      off from this side. */
+  timeoutMs?: number,
 ): Promise<T> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${cfg.token}`,
@@ -79,6 +83,7 @@ export async function square<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
     // Square answers are per-request state, never CDN-cacheable.
     cache: "no-store",
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
   const json = (await res.json().catch(() => ({}))) as T;
   if (!res.ok) throw new SquareError(path, res.status, json);
