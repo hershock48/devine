@@ -1588,6 +1588,7 @@ function OrderCard({
   onAddTo?: (o: Order) => void;
   onPartRefund?: (id: string, cents: number, how?: "check") => Promise<void>;
 }) {
+  const { say } = useContext(BoardCtx);
   const next = nextMove(o);
   const today = todayISO();
   const [refunding, setRefunding] = useState(false);
@@ -2008,6 +2009,7 @@ function OrderCard({
           batch={batch}
           number={o.number}
           tied={tiedPayments(o)}
+          onNote={say}
           receiptsTo={(o.paymentReceipts ?? []).filter((r) => r.to).map((r) => r.to)}
           onPaid={(_m, _c, out) => onPaid(out?.changeCents ?? null, out?.receipts).catch(() => {})}
         />
@@ -3176,7 +3178,9 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
     onChanged();
     const paidCents = cents ?? Math.round(m.total * 100);
     if (method && outcome && (!outcome.settled || outcome.boardMissed)) {
-      setPlaced((cur) => cur && { ...cur, start: "idle", why: "", paid: { method, cents: paidCents, boardMissed: outcome.boardMissed } });
+      // Taken so far, not the last payment alone: two register sales tied
+      // in parts must leave what is really still due.
+      setPlaced((cur) => cur && { ...cur, start: "idle", why: "", paid: { method, cents: (cur.paid && !cur.paid.boardMissed ? cur.paid.cents : 0) + paidCents, boardMissed: outcome.boardMissed } });
       return;
     }
     const word = method === "manual" ? "paid another way" : method === "register" ? "rung on the register" : method ?? "paid";
@@ -3320,7 +3324,7 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
                 : placed.why
                   ? `${placed.number} is on the board under Walk-in, but it is not marked paid: ${placed.why}`
                   : placed.start === "register"
-                    ? `${placed.number} is on the board under Walk-in. Pick the register sale for ${money(placed.subtotal)} below.`
+                    ? `${placed.number} is on the board under Walk-in. Use Rung on the register below and pick the sale for ${money(placed.subtotal)}.`
                     : `${placed.number} is on the board under Walk-in. Take the card for ${money(placed.subtotal)}.`}
           </p>
           {/* The card's own money corner, for this one order: a walk-in

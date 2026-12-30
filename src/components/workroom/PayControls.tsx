@@ -109,12 +109,17 @@ export default function PayControls({
   number = "",
   tied = [],
   onPaid,
+  onNote,
 }: {
+  /** What a tie or an untie just did, for a screen where this pane does
+      not stay on the page after it (the order changes list). Called after
+      onPaid, so it is the last word. */
+  onNote?: (said: string) => void;
   /** The order's number, for the words of the register-sale links. */
   number?: string;
   /** register-tie.ts tiedPayments: the register sales tied to this order
       by hand (Rung on the register), each of which can be untied. */
-  tied?: { squarePaymentId: string; totalCents: number }[];
+  tied?: { squarePaymentId: string; totalCents: number; at?: number }[];
   /** Where this order's payment receipts went (2026-12-01): undoing a
       paid mark that was receipted says so, to tell the customer. */
   receiptsTo?: string[];
@@ -230,7 +235,9 @@ export default function PayControls({
      for exactly this amount is pointed out: that is the money this mark
      would count a second time. One order only, so not for a group. */
   const waiting = useRegisterSales(orderId, "pay", mode === "manual" && !forAll);
-  const sameRing = mode === "manual" && !forAll && !part ? (waiting.sales ?? []).find((s) => s.cents === waiting.dueCents) : undefined;
+  // Only a sale of the last two days: walk-ins stay unmatched for good, so
+  // a common price would otherwise warn on every mark for six weeks.
+  const sameRing = mode === "manual" && !forAll && !part ? (waiting.sales ?? []).find((s) => s.cents === waiting.dueCents && (s.started || s.at >= Date.now() - 2 * 86_400_000)) : undefined;
   const checkCents = parseDollars(checkText);
   const checkError =
     mode !== "check"
@@ -460,8 +467,24 @@ export default function PayControls({
   const tieDone = (note: string) => {
     setTieNote(note);
     onPaid();
+    onNote?.(note);
   };
   const swapMark = payment && handPaid && !payment.via && !paidInParts ? <RegisterSwap orderId={orderId} onDone={tieDone} /> : null;
+  // PAID ON ANOTHER SCREEN while the register list was open here: the
+  // pane is done with. Left open it would come back by itself the next
+  // time the order owes (a mark undone, an item added).
+  const settledNow = !!payment && balanceCents <= 0;
+  useEffect(() => {
+    if (settledNow && mode === "register") setMode("idle");
+  }, [settledNow, mode]);
+  // Never mind on the register list: focus goes back to the button that
+  // opened it, not to the top of the page.
+  const corner = useRef<HTMLDivElement>(null);
+  const wasRegister = useRef(false);
+  useEffect(() => {
+    if (wasRegister.current && mode === "idle") corner.current?.querySelector<HTMLButtonElement>("[data-rung]")?.focus({ preventScroll: true });
+    wasRegister.current = mode === "register";
+  }, [mode]);
   const untie = (
     <>
       <RegisterUntie orderId={orderId} number={number || "this order"} payments={tied} onDone={tieDone} />
@@ -541,9 +564,12 @@ export default function PayControls({
   );
 
   return (
-    <div style={{ margin: "10px 0 0" }}>
+    <div ref={corner} style={{ margin: "10px 0 0" }}>
       {paidLine}
       {undoMark}
+      {/* A mark with more owed since (an item added after it): the mark
+          can still be swapped for the register sale it stood for. */}
+      {mode === "idle" && swapMark}
       {untie}
       {mode === "idle" && (
         <p style={{ margin: 0, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
@@ -567,7 +593,7 @@ export default function PayControls({
               in Square and in the day's figures already, as a walk-in
               sale. Tying it to the order counts it once; marking the
               order "Paid another way" counted it twice. */}
-          <button type="button" onClick={() => { if (batch) setScope("one"); openMode("register"); }} style={{ ...textButton, fontSize: 14 }}>
+          <button type="button" data-rung onClick={() => { if (batch) setScope("one"); openMode("register"); }} style={{ ...textButton, fontSize: 14 }}>
             Rung on the register
           </button>
           {/* The escape hatch for money that moved outside the board and
@@ -588,8 +614,14 @@ export default function PayControls({
         <RegisterTie
           orderId={orderId}
           as="pay"
-          onClose={close}
+          onClose={() => {
+            // The register list is for one order; the choice it set aside
+            // (all of the account's orders) comes back with the buttons.
+            if (batch) setScope("all");
+            close();
+          }}
           onTied={(t) => {
+            if (batch) setScope("all");
             close();
             onPaid("register", t.cents, { settled: t.afterCents <= 0, boardMissed: false, changeCents: null, receipts: t.receipts });
           }}
