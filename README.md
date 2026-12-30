@@ -368,6 +368,9 @@ homepage hero, shop-3 the homepage band, shop-2 greening, shop-1 about.
 
 Built 2026-12-09, **switched on 2026-12-16**. Katy, through Kevin: "$1.00 / mile",
 "lets go for both and see how that works for us", "the minimum should stay".
+**The rate is $0.80 a mile since 2026-12-30** (Katy, by email: "Can we adjust the delivery fee
+to $.80/mile?"). The $8.95 least stays, and now covers addresses up to 5.5 miles out
+(it was 4.4 at $1.00). Every figure below this line was worked out at $1.00.
 
 **The switch and the rates are one block in `src/lib/site.ts`** (`deliveryByMile`).
 Set `on` to false and every delivery is priced by her zip sheet exactly as before and

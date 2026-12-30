@@ -116,12 +116,15 @@ export const site = {
    * The miles count there and back: asked one way or both ways, she said
    * both (Kevin, 2026-12-16). ON from 2026-12-16 at her request, Marshall
    * included (README, "Delivery by the mile").
+   *
+   * The rate went from $1.00 to $0.80 a mile on 2026-12-30: Katy, by email,
+   * "Can we adjust the delivery fee to $.80/mile?" The $8.95 least stays.
    */
   deliveryByMile: {
     /** The switch. Off, every delivery is priced by the zip sheet, as before. */
     on: true as boolean,
-    /** Dollars for each mile driven. Hers. */
-    perMile: 1.0,
+    /** Dollars for each mile driven. Hers: $0.80 since 2026-12-30, $1.00 before. */
+    perMile: 0.8,
     /** Count the drive back as well as the drive there. Hers: "both". */
     roundTrip: true as boolean,
     /** A flat amount every delivery starts at, before the miles. She has
