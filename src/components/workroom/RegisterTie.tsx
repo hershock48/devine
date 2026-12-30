@@ -153,13 +153,8 @@ export function RegisterTie({ orderId, as, onTied, onClose }: { orderId: string;
       ) : null}
       {sales !== null && exact.length > 0 && <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>{exact.map((s) => row(s, ""))}</ul>}
       {sales !== null && exact.length === 0 && (
-        <p role="status" style={{ margin: 0, fontSize: 14, display: "flex", gap: 12, alignItems: "baseline", flexWrap: "wrap" }}>
-          <span>
-            No register sale for {dollars(dueCents)} is waiting{as === "pay" ? " yet" : ""}. A sale shows here about a minute after it is rung.
-          </span>
-          <button type="button" disabled={looking} onClick={() => look()} style={{ ...textButton, fontSize: 14 }}>
-            {looking ? "Looking…" : "Look again"}
-          </button>
+        <p role="status" style={{ margin: 0, fontSize: 14 }}>
+          No register sale for {dollars(dueCents)} is waiting{as === "pay" ? " yet" : ""}. A sale shows here about a minute after it is rung.
         </p>
       )}
       {as === "pay" && sales !== null && other.length > 0 && (
@@ -181,7 +176,12 @@ export function RegisterTie({ orderId, as, onTied, onClose }: { orderId: string;
           {error || loadError}
         </span>
       )}
-      <p style={{ margin: 0 }}>
+      {/* Look again is always here: the pane stops looking by itself after
+          a few minutes, and a sale rung later must still be reachable. */}
+      <p style={{ margin: 0, display: "flex", gap: 18, alignItems: "baseline", flexWrap: "wrap" }}>
+        <button type="button" disabled={looking || busy !== ""} onClick={() => look()} style={{ ...textButton, fontSize: 13.5 }}>
+          Look again
+        </button>
         <button type="button" disabled={busy !== ""} onClick={onClose} style={{ ...textButton, fontSize: 13.5, color: "var(--muted)" }}>
           Never mind
         </button>
