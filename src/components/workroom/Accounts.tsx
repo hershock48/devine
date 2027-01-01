@@ -29,7 +29,7 @@ import { tiedPayments } from "@/lib/workroom/register-tie";
  * give the account a phone number, which the form keeps on every order.
  */
 
-type Payment = { at: number; method: string; squarePaymentId?: string; totalCents: number; feeCents: number; refundedAt?: number; via?: string; checkNumber?: string; note?: string };
+type Payment = { at: number; method: string; squarePaymentId?: string; totalCents: number; feeCents: number; refundedAt?: number; via?: string; checkNumber?: string; note?: string; tied?: boolean; auto?: boolean };
 type Line = { slug: string | null; name: string; qty: number; each: number };
 type Order = {
   id: string;
@@ -896,7 +896,7 @@ export default function Accounts({ initialAuthed }: { initialAuthed: boolean }) 
                     <PayControls
                       orderId={o.id}
                       number={o.number}
-                      tied={tiedPayments(o).map((p) => ({ squarePaymentId: p.squarePaymentId ?? "", totalCents: p.totalCents, at: p.at }))}
+                      tied={tiedPayments(o).map((p) => ({ squarePaymentId: p.squarePaymentId ?? "", totalCents: p.totalCents, at: p.at, auto: p.auto }))}
                       onNote={(said) => setChangeNote(said)}
                       subtotal={o.subtotal}
                       deliveryCents={zipFeeCentsToAppend(o)}

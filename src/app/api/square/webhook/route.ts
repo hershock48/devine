@@ -5,6 +5,7 @@ import { square, type SquareConfig } from "@/lib/square/client";
 import { resolveSquare } from "@/lib/square/oauth";
 import { getStore, type SquareSale, type SquareSaleLine } from "@/lib/workroom/store";
 import { receiptsAfterPayment } from "@/lib/workroom/payment-receipt";
+import { orderForSale, tieBySelf } from "@/lib/workroom/register-auto";
 
 /**
  * Sales in: Square calls this URL when a payment changes, and completed
@@ -184,6 +185,7 @@ export async function POST(req: Request) {
     const sale: SquareSale = {
       id: payment.id,
       workroomOrderId: batch ? workroomOrderId.slice(6) : workroomOrderId || undefined,
+      ...(detail.referenceId ? { referenceId: detail.referenceId } : {}),
       orderId: payment.order_id ?? "",
       locationId: payment.location_id ?? "",
       source: payment.source_type ?? "UNKNOWN",
@@ -269,6 +271,27 @@ export async function POST(req: Request) {
         }
       } catch (err) {
         console.error(`square webhook: sale ${payment.id} stored but order ${workroomOrderId} not marked paid`, err);
+      }
+    }
+
+    // THE SAME MONEY, MARKED FIRST (register-tie.ts AUTO_TIE_MS; Kevin,
+    // 2027-01-01). A register sale that names no order, and an order
+    // marked "Paid another way" for exactly this amount within the hour:
+    // the counter wrote the sale up and marked it before this notice got
+    // here, so the day would count it twice. The mark is swapped for the
+    // sale, as the swap link under the mark does by hand. Only a sale with
+    // no reference at all: one carrying an id of ours belongs to the order
+    // it names (a website order not written yet), never to a mark. Best
+    // effort and never an error to Square: the sale is stored, and a swap
+    // that did not happen leaves the link on the card.
+    if (!workroomOrderId && !detail.referenceId) {
+      try {
+        const store = getStore();
+        const stored = await store.getSquareSale(payment.id);
+        const marked = stored && !stored.workroomOrderId ? await orderForSale(store, stored) : null;
+        if (marked && stored) await tieBySelf(store, marked, stored, "mark");
+      } catch (err) {
+        console.error(`square webhook: sale ${payment.id} stored; the look for a by-hand mark of the same amount failed`, err);
       }
     }
     return NextResponse.json({ ok: true });

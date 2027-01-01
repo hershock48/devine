@@ -23,7 +23,7 @@ import { TIE_DAYS, TIE_OTHER_DAYS } from "@/lib/workroom/register-tie";
  * from Square, so the pane looks again by itself while it is open.
  */
 
-export type RegisterSale = { id: string; at: number; kind: "cash" | "card"; cents: number; what: string; afterCents: number; started?: boolean };
+export type RegisterSale = { id: string; at: number; kind: "cash" | "card"; cents: number; what: string; afterCents: number; started?: boolean; /** Paid another way would tie this one by itself (the rings route says). */ self?: boolean };
 export type Tied = { kind: "first" | "topUp" | "convert" | "known"; cents: number; afterCents: number; receipts?: ReceiptLike[] };
 
 const dollars = (c: number) => `$${(c / 100).toFixed(2)}`;
@@ -33,6 +33,11 @@ export const saleWhen = (ms: number): string => {
   const time = new Date(ms).toLocaleTimeString("en-US", { timeZone: site.timeZone, hour: "numeric", minute: "2-digit" });
   return day(ms) === day(Date.now()) ? `today, ${time}` : `${new Date(ms).toLocaleDateString("en-US", { timeZone: site.timeZone, weekday: "short", month: "short", day: "numeric" })}, ${time}`;
 };
+/** Said when the workroom tied a register sale by itself in place of a
+    "Paid another way" mark (register-tie.ts AUTO_TIE_MS): what happened,
+    why, and where the way back is. */
+export const sameMoneyNote = (r: { at: number; kind: string; cents: number }, number: string): string =>
+  `The register rang a ${r.kind} sale for ${dollars(r.cents)} ${saleWhen(r.at)}, so ${number} was tied to that sale and the money is counted once. If that sale was a different customer, use "Different money? Undo" on the order.`;
 /** What tying a sale of another amount would leave, in a sentence. */
 const leaves = (s: RegisterSale, dueCents: number): string =>
   s.afterCents > 0
@@ -272,12 +277,12 @@ export function RegisterSwap({ orderId, onDone }: { orderId: string; onDone: (no
 }
 
 /** Tied to the wrong sale: one link per hand-tied payment on the order. */
-export function RegisterUntie({ orderId, number, payments, onDone }: { orderId: string; number: string; payments: { squarePaymentId: string; totalCents: number; at?: number }[]; onDone: (note: string) => void }) {
+export function RegisterUntie({ orderId, number, payments, onDone }: { orderId: string; number: string; payments: { squarePaymentId: string; totalCents: number; at?: number; auto?: boolean }[]; onDone: (note: string) => void }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  async function untie(saleId: string, cents: number) {
+  async function untie(saleId: string, cents: number, auto?: boolean) {
     if (busy) return;
-    if (!window.confirm(`Untie the ${dollars(cents)} register sale from ${number}? The order owes it again, and the sale goes back to the day's walk-in sales. Nothing in Square changes.`)) return;
+    if (!window.confirm(`Untie the ${dollars(cents)} register sale from ${number}? The order owes it again, and the sale goes back to the day's walk-in sales. Nothing in Square changes.${auto ? " After this, mark the order paid the way the money really came. It will not be tied to that sale again." : ""}`)) return;
     setBusy(saleId);
     setError("");
     try {
@@ -296,8 +301,16 @@ export function RegisterUntie({ orderId, number, payments, onDone }: { orderId: 
     <>
       {payments.map((p) => (
         <p key={p.squarePaymentId} style={{ margin: "4px 0 0" }}>
-          <button type="button" disabled={busy !== ""} onClick={() => untie(p.squarePaymentId, p.totalCents)} style={{ ...textButton, fontSize: 13, color: "var(--muted)" }}>
-            {busy === p.squarePaymentId ? "Untying…" : `Tied to the wrong register sale${payments.length > 1 ? ` (${dollars(p.totalCents)}${p.at ? `, ${saleWhen(p.at)}` : ""})` : ""}? Undo`}
+          {/* Tied by the workroom itself (the same amount as a Paid
+              another way mark, within the hour): said, so nobody wonders
+              who tied it, with the same way back. */}
+          {p.auto && <span style={{ fontSize: 13, color: "var(--muted)" }}>Tied by itself to the {dollars(p.totalCents)} register sale{p.at ? ` from ${saleWhen(p.at)}` : ""}, so it is counted once. </span>}
+          <button type="button" disabled={busy !== ""} onClick={() => untie(p.squarePaymentId, p.totalCents, p.auto)} style={{ ...textButton, fontSize: 13, color: "var(--muted)" }}>
+            {busy === p.squarePaymentId
+              ? "Untying…"
+              : p.auto
+                ? "Different money? Undo"
+                : `Tied to the wrong register sale${payments.length > 1 ? ` (${dollars(p.totalCents)}${p.at ? `, ${saleWhen(p.at)}` : ""})` : ""}? Undo`}
           </button>
         </p>
       ))}

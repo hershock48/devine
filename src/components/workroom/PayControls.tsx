@@ -5,7 +5,7 @@ import type { ReceiptLike } from "@/lib/workroom/receipt-words";
 import { InitialsInput, field, isInitials, textButton } from "@/components/workroom/ui";
 import { loadSquareSdk, type SquareCard } from "@/lib/square/web-sdk";
 import { payWord } from "@/lib/workroom/derive";
-import { RegisterSwap, RegisterTie, RegisterUntie, TieNote, saleWhen, useRegisterSales } from "@/components/workroom/RegisterTie";
+import { RegisterSwap, RegisterTie, RegisterUntie, TieNote, sameMoneyNote, saleWhen, useRegisterSales } from "@/components/workroom/RegisterTie";
 
 /**
  * The money corner of an order card: a PAID badge once settled, otherwise
@@ -119,7 +119,7 @@ export default function PayControls({
   number?: string;
   /** register-tie.ts tiedPayments: the register sales tied to this order
       by hand (Rung on the register), each of which can be untied. */
-  tied?: { squarePaymentId: string; totalCents: number; at?: number }[];
+  tied?: { squarePaymentId: string; totalCents: number; at?: number; auto?: boolean }[];
   /** Where this order's payment receipts went (2026-12-01): undoing a
       paid mark that was receipted says so, to tell the customer. */
   receiptsTo?: string[];
@@ -237,7 +237,9 @@ export default function PayControls({
   const waiting = useRegisterSales(orderId, "pay", mode === "manual" && !forAll);
   // Only a sale of the last two days: walk-ins stay unmatched for good, so
   // a common price would otherwise warn on every mark for six weeks.
-  const sameRing = mode === "manual" && !forAll && !part ? (waiting.sales ?? []).find((s) => s.cents === waiting.dueCents && (s.started || s.at >= Date.now() - 2 * 86_400_000)) : undefined;
+  // First the one Mark paid will tie by itself (rung within the hour: the
+  // rings route marks it, by the pay route's own rule), else one to warn of.
+  const sameRing = mode === "manual" && !forAll && !part ? ((waiting.sales ?? []).find((s) => s.self) ?? (waiting.sales ?? []).find((s) => s.cents === waiting.dueCents && (s.started || s.at >= Date.now() - 2 * 86_400_000))) : undefined;
   const checkCents = parseDollars(checkText);
   const checkError =
     mode !== "check"
@@ -360,7 +362,7 @@ export default function PayControls({
         if (!attemptRef.current) attemptRef.current = crypto.randomUUID();
       }
       let r: Response;
-      let d: { ok?: boolean; error?: string; boardMissed?: boolean; unsure?: boolean; receipts?: ReceiptLike[] };
+      let d: { ok?: boolean; error?: string; boardMissed?: boolean; unsure?: boolean; receipts?: ReceiptLike[]; register?: { at: number; kind: string; cents: number } };
       try {
         r = await fetch("/api/workroom/pay", {
           method: "POST",
@@ -421,6 +423,16 @@ export default function PayControls({
               ? `CHARGED ${dollars(sent)}, but the board did not save it. Do NOT charge again. Square's notice will add it within a minute; if it does not, mark it by hand.`
               : "CHARGED, but the board did not save it. Do NOT charge again. Reload in a minute; the payment will appear.",
         );
+      }
+      // THE SAME MONEY (register-tie.ts AUTO_TIE_MS): the route found the
+      // register sale this mark would have doubled and tied it instead.
+      // Said here, and passed up as what it is, a register payment.
+      if (d.register) {
+        const said = sameMoneyNote(d.register, number || "this order");
+        setTieNote(said);
+        onPaid("register", d.register.cents, { settled: true, boardMissed: false, changeCents: null, receipts: d.receipts });
+        onNote?.(said);
+        return;
       }
       const sum = method === "check" ? checkCents ?? charge : method === "cash" && shortCash !== null ? shortCash : charge;
       // A check is a by-hand mark to the screens above this one.
@@ -644,7 +656,12 @@ export default function PayControls({
       {mode === "manual" && (
         <>
           {partBlock}
-          {sameRing && (
+          {sameRing?.self && (
+            <p role="status" style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600 }}>
+              A {sameRing.kind} sale for {dollars(sameRing.cents)} was rung on the register {saleWhen(sameRing.at)}. Mark paid ties this order to that sale, so the money is counted once.
+            </p>
+          )}
+          {sameRing && !sameRing.self && (
             <p role="status" style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 600, color: "var(--rose-ink)", display: "flex", gap: 12, alignItems: "baseline", flexWrap: "wrap" }}>
               <span>
                 A {sameRing.kind} sale for {dollars(sameRing.cents)} was rung on the register {saleWhen(sameRing.at)}. If that is this order&rsquo;s money, marking it here would count it twice.
@@ -657,7 +674,7 @@ export default function PayControls({
           <p style={{ margin: 0, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
             <span style={{ fontSize: 14 }}>
               Marks it paid without touching Square, for money the shop already has that came no other way listed here. A card or cash taken on the Square register is{" "}
-              <strong>Rung on the register</strong>: Square already has that sale, and a mark here would count it twice. Not for a customer who will pay later: that is{" "}
+              <strong>Rung on the register</strong>: Square already has that sale{sameRing?.self ? "" : ", and a mark here would count it twice"}. Not for a customer who will pay later: that is{" "}
               <strong>Put on account</strong> on the card, and it stays owed until the money comes.
             </span>
             <button type="button" className="btn btn--solid" disabled={busy || !!partError} onClick={() => pay("manual")}>
