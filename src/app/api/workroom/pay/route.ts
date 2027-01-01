@@ -5,6 +5,8 @@ import { resolveSquare } from "@/lib/square/oauth";
 import { chargeBoardOrder, isIdempotencyReuse, isPaymentUnsure } from "@/lib/square/payments";
 import { getStore, type OrderPayment, type WorkroomLine, type WorkroomOrder } from "@/lib/workroom/store";
 import { paymentKey, receiptsAfterPayment, type ReceiptOutcome } from "@/lib/workroom/payment-receipt";
+import { saleForMark, tieBySelf } from "@/lib/workroom/register-auto";
+import { bareMark } from "@/lib/workroom/register-tie";
 
 /**
  * Where a board order's money gets settled: the card keyed on the order
@@ -20,6 +22,10 @@ import { paymentKey, receiptsAfterPayment, type ReceiptOutcome } from "@/lib/wor
  * shop's account, never out. The PIN gate remains acceptable for exactly
  * that reason; refunds, if ever built, are the line that needs the login.
  */
+/** What the screen is told when a register sale was tied in place of a
+    by-hand mark (RegisterTie.tsx sameMoneyNote). */
+const registerSaid = (p: OrderPayment) => ({ at: p.at, kind: p.method === "cash" ? "cash" : "card", cents: p.totalCents });
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -184,6 +190,8 @@ export async function POST(req: Request) {
       ? partLines(`Balance on order ${order.number}`, due, ticketLines, ticketSubtotal)
       : ticketLines;
   const record = (p: OrderPayment) => recordOnce(order.id, p);
+  // A plain "Paid another way": the whole of what is due, nothing typed.
+  const plainMark = method === "manual" && amountCents === undefined;
 
   // The by-hand mark: money already moved outside the board (a check, an
   // account, an unlinked register ring). Records the fact and touches
@@ -194,6 +202,26 @@ export async function POST(req: Request) {
     }
     if (method === "check" && !checkNumber && bareCheckJustNow(order)) return NextResponse.json({ error: BARE_CHECK_AGAIN(order.number) }, { status: 409 });
     if (method === "ach" && achJustNow(order)) return NextResponse.json({ error: ACH_AGAIN(order.number) }, { status: 409 });
+    // THE SAME MONEY (register-tie.ts AUTO_TIE_MS; Kevin, 2027-01-01). A
+    // plain "Paid another way" for the whole of what is due, while the
+    // register rang exactly that amount within the hour and the sale
+    // names no order: the mark would be a second record of that sale (the
+    // day counted twice, Katy 2026-12-29 and again 12-30 from the Quick
+    // sale, which never looked). So the sale is tied as the payment and
+    // no mark is written. Only the plain mark: one with an amount typed
+    // or sent (a part, or the board's own "charged but not saved" mark)
+    // is left to the person. A look that fails marks by hand as before.
+    if (plainMark) {
+      const ring = await saleForMark(store, order, dueCents).catch(() => null);
+      if (ring) {
+        const self = await tieBySelf(store, order, ring, "pay");
+        if (self.state === "unsure") return NextResponse.json({ error: "That did not save. Tap it again; nothing is counted twice." }, { status: 500 });
+        if (self.state === "tied") {
+          const receipts: ReceiptOutcome[] = self.kind === "known" ? [] : await receiptsAfterPayment([order.id], paymentKey(self.payment));
+          return NextResponse.json({ ok: true, payment: self.payment, receipts, register: registerSaid(self.payment) });
+        }
+      }
+    }
     const at = Date.now();
     let cents = payCents;
     let note = "";
@@ -255,6 +283,24 @@ export async function POST(req: Request) {
     // account (sendReceiptsFor decides). Not for credit moved from another
     // order: no money came in.
     const receipts: ReceiptOutcome[] = method !== "credit" && wrote ? await receiptsAfterPayment([order.id], paymentKey(payment)) : [];
+    // THE SAME MONEY, THE SPLIT SECOND. Square's notice can land between
+    // the look above and the mark just written, each missing the other
+    // (the webhook looks for marks, finds none yet, and stores a walk-in).
+    // So one more look now that the mark is on file: a sale found is
+    // swapped in for it, the webhook's own move, and the claim on the sale
+    // lets only one of the two do it. A look that fails leaves the mark.
+    if (plainMark && !topUp && wrote) {
+      try {
+        const marked = await store.getOrder(order.id);
+        const ring = marked && bareMark(marked) ? await saleForMark(store, marked, payCents) : null;
+        const self = ring && marked ? await tieBySelf(store, marked, ring, "mark") : null;
+        if (self?.state === "tied") {
+          return NextResponse.json({ ok: true, payment: self.payment, receipts, register: registerSaid(self.payment) });
+        }
+      } catch (err) {
+        console.error(`[devine] the second look for a register sale behind the mark on ${order.number} failed:`, err);
+      }
+    }
     return NextResponse.json({ ok: true, payment, receipts });
   }
 

@@ -1,6 +1,6 @@
 import "server-only";
 import { balanceCents, refundableCents, takeBackPayment } from "./derive";
-import { planTie, planUntie, type TiePlan, type UntiePlan } from "./register-tie";
+import { bareMark, planTie, planUntie, type TiePlan, type UntiePlan } from "./register-tie";
 import { REPORT_PAGE_BYTES, toReportOrder, toReportSale, type ReportOrder, type ReportSale } from "./report-rows";
 import type { Category, Product } from "@/lib/catalog";
 
@@ -113,6 +113,10 @@ export type OrderPayment = {
       2026-12-29), not by the webhook: a person made the link, so a
       person may undo it. Square holds the money either way. */
   tied?: boolean;
+  /** The tie above was made by the workroom itself (register-tie.ts
+      AUTO_TIE_MS, 2027-01-01): a "Paid another way" mark and a register
+      sale for the same amount within the hour. Undone the same way. */
+  auto?: boolean;
   checkNumber?: string;
   /** For a credit: where it came from ("Credit from order DV-..."). */
   note?: string;
@@ -303,6 +307,10 @@ export type WorkroomOrder = {
       number stays retired. Only an unpaid order the shop wrote up can be
       removed; a web order or one with money on it keeps the cancel path. */
   voided?: VoidMark | null;
+  /** Register sales a person untied from this order ("Tied to the wrong
+      register sale? Undo"): different money, so never tied to it by
+      itself again (register-tie.ts nearestSale, nearestMark). */
+  apart?: string[];
   /** Payments taken back as recorded by mistake (ReversedPayment). */
   reversedPayments?: ReversedPayment[];
   /* ---- THE DRIVER'S LIST (Katy, 2026-12-21: "Love the next builds",
@@ -852,7 +860,11 @@ type Store = {
   /** Writes the tie on the order (register-tie.ts planTie decides), only
       if the order is still exactly as it was read; one more try when it
       moved. The plan as written, or the refusal. */
-  tieRegisterPayment(id: string, s: SquareSale, as: "pay" | "mark"): Promise<TiePlan>;
+  tieRegisterPayment(id: string, s: SquareSale, as: "pay" | "mark", auto?: boolean): Promise<TiePlan>;
+  /** The orders carrying a bare "Paid another way" mark for exactly this
+      amount, made at or after `since`: what a register sale that just
+      came in may be the real record of (register-tie.ts nearestMark). */
+  listBareMarkOrders(cents: number, since: number): Promise<WorkroomOrder[]>;
   /** Takes a hand-tied sale's payment off the order, compare-and-swap. */
   untieRegisterPayment(id: string, saleId: string): Promise<UntiePlan>;
   /** FOR THE REPORT SHEETS: the register rings of the last `days` that
@@ -1283,12 +1295,18 @@ const memoryStore: Store = {
     bag().squareSales.set(id, rest);
     return true;
   },
-  async tieRegisterPayment(id, s, as) {
+  async tieRegisterPayment(id, s, as, auto) {
     const o = bag().orders.get(id);
     if (!o) return { ok: false, status: 404, error: "No such order." };
-    const plan = planTie(o, s, as);
+    const plan = planTie(o, s, as, !!auto);
     if (plan.ok) bag().orders.set(id, plan.next);
     return plan;
+  },
+  async listBareMarkOrders(cents, since) {
+    return [...bag().orders.values()].filter((o) => {
+      const m = bareMark(o);
+      return !!m && m.totalCents === cents && m.at >= since;
+    });
   },
   async untieRegisterPayment(id, saleId) {
     const o = bag().orders.get(id);
@@ -2065,7 +2083,21 @@ const postgresStore: Store = {
     );
     return r.rows.length > 0;
   },
-  async tieRegisterPayment(id, s, as) {
+  async listBareMarkOrders(cents, since) {
+    const pool = await pgPool();
+    // Compared as JSON, like the sale's amount above: a row with no number
+    // there is simply not a match. bareMark reads the rest.
+    const r = await pool.query(
+      `SELECT data FROM workroom_orders
+        WHERE data->'payment'->>'method' = 'other'
+          AND data->'payment'->'totalCents' = to_jsonb($1::int)
+          AND data->'payment'->'at' >= to_jsonb($2::bigint)
+        ORDER BY id COLLATE "C" LIMIT 50`,
+      [cents, Math.floor(since)],
+    );
+    return r.rows.map((row) => row.data as WorkroomOrder).filter((o) => !!bareMark(o));
+  },
+  async tieRegisterPayment(id, s, as, auto) {
     const pool = await pgPool();
     let plan: TiePlan = { ok: false, status: 409, error: "That did not save: the order changed on another screen. Reload and look at the card." };
     // Compare and swap, and one more look when the row moved in between.
@@ -2073,7 +2105,7 @@ const postgresStore: Store = {
       const r = await pool.query(`SELECT data FROM workroom_orders WHERE id = $1`, [id]);
       const o = r.rows[0]?.data as WorkroomOrder | undefined;
       if (!o) return { ok: false, status: 404, error: "No such order." };
-      plan = planTie(o, s, as);
+      plan = planTie(o, s, as, !!auto);
       if (!plan.ok) return plan;
       const w = await pool.query(
         `UPDATE workroom_orders SET data = $2::jsonb WHERE id = $1 AND data = $3::jsonb RETURNING id`,

@@ -11,6 +11,7 @@ import type { OrderPayment, SquareSale, WorkroomOrder } from "./store";
  * walk-in, and the sheets add it to the day. An order marked "Paid another
  * way" for the same money is a second record of it, so the day counted it
  * twice. The pane said to do exactly that ("a ring at the register").
+ * Since 2027-01-01 the plain case ties itself: see AUTO_TIE_MS below.
  *
  * The cure is one record: the order is tied to the register sale that paid
  * it. The sale stops being a walk-in (the same link the webhook makes for
@@ -40,6 +41,72 @@ export const TIE_DAYS = 45;
 /** A sale for a different amount than the order owes is a guess, so it is
     only offered this far back. */
 export const TIE_OTHER_DAYS = 7;
+
+/**
+ * THE SAME MONEY, TIED BY ITSELF (Kevin, 2027-01-01, after Katy's second
+ * doubled day: "this problem has to go away"). Rung on the register cured
+ * the double count only when somebody picked it. Two habits got past it:
+ * the Quick sale's "Paid another way" marked the sale with no look at the
+ * register, and a mark made before Square's notice came in (about a
+ * minute after the ring) had nothing to be warned about.
+ *
+ * So one rule, both ways round: a "Paid another way" mark and a register
+ * sale that names no order, for exactly the same amount, close together
+ * in time, are one payment. The pay route ties the sale in place of
+ * writing the mark; the webhook swaps a mark just made for the sale that
+ * arrives after it. The payment says `auto`, the card says so, and the
+ * same Undo as a tie made by hand takes it apart. A pair a person has
+ * taken apart (`apart` on the order) is never put together again.
+ *
+ * The amount is exact, so when the mark was register money at all the
+ * day's total is right whichever same-priced sale it lands on. The one
+ * wrong answer is a mark for money that never touched the register (a
+ * Venmo, a trade) beside a stranger's walk-in of the same amount, which
+ * would count one sale where there were two. Hence two windows: an hour
+ * where a person is at the screen and is told in words what was matched,
+ * a quarter of that where nobody is (the webhook), which only has to
+ * cover "marked it, then ran the card".
+ */
+export const AUTO_TIE_MS = 60 * 60_000;
+export const AUTO_TIE_UNSEEN_MS = 15 * 60_000;
+
+/** The register sale this mark would be a second record of: the one
+    nearest in time, of this exact amount, within the hour, that belongs
+    to no order and that nobody has said is different money. */
+export function nearestSale(o: Pick<WorkroomOrder, "apart">, sales: SquareSale[], cents: number, at: number): SquareSale | null {
+  const apart = new Set(o.apart ?? []);
+  let best: SquareSale | null = null;
+  let gap = Infinity;
+  for (const s of sales) {
+    if (s.workroomOrderId || s.totalCents !== cents || apart.has(s.id)) continue;
+    const g = Math.abs(saleInstantMs(s.paidAt, s.createdAt) - at);
+    if (g <= AUTO_TIE_MS && g < gap) {
+      best = s;
+      gap = g;
+    }
+  }
+  return best;
+}
+
+/** The other way round: the order whose bare mark this register sale is
+    the real record of. Nearest in time, exact amount, within the shorter
+    window (nobody is at a screen to be told). */
+export function nearestMark(orders: WorkroomOrder[], s: SquareSale): WorkroomOrder | null {
+  const at = saleInstantMs(s.paidAt, s.createdAt);
+  let best: WorkroomOrder | null = null;
+  let gap = Infinity;
+  for (const o of orders) {
+    if (o.voided || o.status === "canceled" || o.status === "hold" || (o.apart ?? []).includes(s.id)) continue;
+    const mark = bareMark(o);
+    if (!mark || mark.totalCents !== s.totalCents) continue;
+    const g = Math.abs(mark.at - at);
+    if (g <= AUTO_TIE_UNSEEN_MS && g < gap) {
+      best = o;
+      gap = g;
+    }
+  }
+  return best;
+}
 
 const usd = (c: number) => `$${(c / 100).toFixed(2)}`;
 
@@ -81,7 +148,7 @@ const no = (status: number, error: string): TieRefusal => ({ ok: false, status, 
  * `as` is which button asked: "pay" is Rung on the register on an order
  * that still owes; "mark" swaps a Paid-another-way mark for the sale.
  */
-export function planTie(o: WorkroomOrder, s: SquareSale, as: "pay" | "mark"): TiePlan {
+export function planTie(o: WorkroomOrder, s: SquareSale, as: "pay" | "mark", auto = false): TiePlan {
   if (o.voided) return no(409, "That order was removed as written up twice. Put it back from the dashboard before taking money on it.");
   if (o.status === "canceled") return no(409, "That order is canceled.");
   if (o.status === "hold") return no(409, "That order is on hold; finish it first, then take payment.");
@@ -95,6 +162,8 @@ export function planTie(o: WorkroomOrder, s: SquareSale, as: "pay" | "mark"): Ti
     squarePaymentId: s.id,
     ...(cash ? { rung: true } : {}),
     tied: true,
+    // Tied by the workroom itself (AUTO_TIE_MS above), not picked by hand.
+    ...(auto ? { auto: true } : {}),
     totalCents: s.totalCents,
     feeCents: 0,
     ticketCents,
@@ -156,7 +225,9 @@ export function planUntie(o: WorkroomOrder, saleId: string): UntiePlan {
   const i = all.findIndex((p) => p.squarePaymentId === saleId && !!p.tied);
   if (i < 0) return no(409, "That register sale is not tied to this order any more. Reload and look at the card.");
   const left = all.filter((_, k) => k !== i);
-  const next: WorkroomOrder = { ...o };
+  // A person said this sale is not this order's money: it is never tied
+  // to it by itself again (nearestSale, nearestMark). The newest few.
+  const next: WorkroomOrder = { ...o, apart: [...new Set([...(o.apart ?? []), saleId])].slice(-20) };
   // The first payment left becomes the payment (derive.ts takeBackPayment's
   // rule): never a register ring while anything else is left, since a ring
   // as the payment brings in the register's own balance rule.
