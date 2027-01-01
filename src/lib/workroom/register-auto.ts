@@ -1,5 +1,5 @@
 import { saleInstantMs } from "./derive";
-import { AUTO_TIE_MS, AUTO_TIE_UNSEEN_MS, nearestMark, nearestSale, planTie, type TiePlan } from "./register-tie";
+import { AUTO_TIE_MS, AUTO_TIE_UNSEEN_MS, nearestMark, nearestSale, planTie, saleOnOrder, selfTieOk, type TiePlan } from "./register-tie";
 import { getStore, type OrderPayment, type SquareSale, type WorkroomOrder } from "./store";
 
 /**
@@ -30,7 +30,17 @@ const LOOK_MAX = 50;
 
 /** The register sale a by-hand mark of `cents`, made now, would double. */
 export async function saleForMark(store: Store, order: WorkroomOrder, cents: number): Promise<SquareSale | null> {
-  if (!Number.isInteger(cents) || cents <= 0) return null;
+  if (!Number.isInteger(cents) || cents <= 0 || !selfTieOk(order)) return null;
+  // A TIE THAT STARTED AND DID NOT FINISH comes first: a sale this order
+  // has claimed and does not carry (the order's write failed after the
+  // claim, and it could not be read back to let the sale go). It is no
+  // longer "unlinked", so the look below would pass it by and the retry
+  // would write a mark beside it, or tie a second same-priced sale and
+  // leave this one on no sheet. The same tap again finishes it (the rings
+  // route's rule for its own list).
+  const apart = new Set(order.apart ?? []);
+  const started = (await store.listHandTiedSquareSales(order.id)).find((s) => s.totalCents === cents && !saleOnOrder(order, s.id) && !apart.has(s.id));
+  if (started) return started;
   const sales = await store.listUnlinkedSquareSales(LOOK_DAYS, LOOK_MAX, cents);
   return nearestSale(order, sales, cents, Date.now());
 }

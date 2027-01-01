@@ -3415,7 +3415,7 @@ function QuickSale({ library, onChanged }: { library: StemPrice[]; onChanged: ()
             </button>
           </p>
           <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
-            Card or cash taken on the Square register? Use Rung on the register, so the sale is counted once. Paid another way for a sale the register rang in the last hour is tied to that register sale by itself, and says so.
+            Card or cash taken on the Square register? Use Rung on the register, so the sale is counted once. If Paid another way is tapped and the register rang this exact amount in the last hour, the sale is tied to that register sale, and the screen says so.
           </p>
         </>
       )}

@@ -674,7 +674,7 @@ export default function PayControls({
           <p style={{ margin: 0, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
             <span style={{ fontSize: 14 }}>
               Marks it paid without touching Square, for money the shop already has that came no other way listed here. A card or cash taken on the Square register is{" "}
-              <strong>Rung on the register</strong>: Square already has that sale, and a mark here would count it twice. Not for a customer who will pay later: that is{" "}
+              <strong>Rung on the register</strong>: Square already has that sale{sameRing?.self ? "" : ", and a mark here would count it twice"}. Not for a customer who will pay later: that is{" "}
               <strong>Put on account</strong> on the card, and it stays owed until the money comes.
             </span>
             <button type="button" className="btn btn--solid" disabled={busy || !!partError} onClick={() => pay("manual")}>

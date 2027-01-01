@@ -73,12 +73,16 @@ export const AUTO_TIE_UNSEEN_MS = 15 * 60_000;
 /** The register sale this mark would be a second record of: the one
     nearest in time, of this exact amount, within the hour, that belongs
     to no order and that nobody has said is different money. */
-export function nearestSale(o: Pick<WorkroomOrder, "apart">, sales: SquareSale[], cents: number, at: number): SquareSale | null {
+export function nearestSale(o: Pick<WorkroomOrder, "apart" | "payment" | "refunds" | "voided" | "status">, sales: SquareSale[], cents: number, at: number): SquareSale | null {
+  if (!selfTieOk(o)) return null;
   const apart = new Set(o.apart ?? []);
   let best: SquareSale | null = null;
   let gap = Infinity;
   for (const s of sales) {
-    if (s.workroomOrderId || s.totalCents !== cents || apart.has(s.id)) continue;
+    // A sale whose Square order named an order of ours is that order's
+    // money, linked yet or not (the website's charge lands a moment before
+    // its order is written).
+    if (s.workroomOrderId || s.referenceId || s.totalCents !== cents || apart.has(s.id)) continue;
     const g = Math.abs(saleInstantMs(s.paidAt, s.createdAt) - at);
     if (g <= AUTO_TIE_MS && g < gap) {
       best = s;
@@ -97,7 +101,7 @@ export function nearestMark(orders: WorkroomOrder[], s: SquareSale): WorkroomOrd
   let gap = Infinity;
   for (const o of orders) {
     if (o.voided || o.status === "canceled" || o.status === "hold" || (o.apart ?? []).includes(s.id)) continue;
-    const mark = bareMark(o);
+    const mark = plainMark(o);
     if (!mark || mark.totalCents !== s.totalCents) continue;
     const g = Math.abs(mark.at - at);
     if (g <= AUTO_TIE_UNSEEN_MS && g < gap) {
@@ -116,6 +120,23 @@ export const bareMark = (o: Pick<WorkroomOrder, "payment" | "topUps" | "refunds"
   const p = o.payment;
   return p && p.method === "other" && !p.via && !p.squarePaymentId && !p.refundedAt && !(o.topUps ?? []).length && !(o.refunds ?? []).length ? p : null;
 };
+
+/** The bare mark, when it is a PLAIN one (store.ts OrderPayment.plain):
+    the only mark the workroom swaps for a register sale by itself. A
+    mark with an amount typed or sent says nothing about the register:
+    a $40 deposit by Venmo, one order's share of a group, the board's own
+    "charged but not saved" mark (which the charge's own notice converts,
+    by its reference). */
+export const plainMark = (o: Pick<WorkroomOrder, "payment" | "topUps" | "refunds">): OrderPayment | null => {
+  const m = bareMark(o);
+  return m && m.plain ? m : null;
+};
+
+/** An order the workroom may tie a sale to BY ITSELF: one where the tie
+    can be undone afterwards (planUntie refuses once money was given
+    back), so "Different money? Undo" is always there to be tapped. */
+export const selfTieOk = (o: Pick<WorkroomOrder, "payment" | "refunds" | "voided" | "status">): boolean =>
+  !o.voided && o.status !== "canceled" && o.status !== "hold" && !o.payment?.refundedAt && !(o.refunds ?? []).length;
 
 /** This register sale is already one of the order's payments. */
 export const saleOnOrder = (o: Pick<WorkroomOrder, "payment" | "topUps">, saleId: string): boolean =>
@@ -168,6 +189,14 @@ export function planTie(o: WorkroomOrder, s: SquareSale, as: "pay" | "mark", aut
     feeCents: 0,
     ticketCents,
   });
+
+  // BY ITSELF, the narrower rule (nearestSale and nearestMark's own, asked
+  // again here because the store plans against the order as it stands at
+  // the write): only where it can be undone, never a sale that names an
+  // order of ours, and only a plain mark.
+  if (auto && !selfTieOk(o)) return no(409, `Money was given back on ${o.number}, so nothing is tied to it by itself.`);
+  if (auto && s.referenceId) return no(409, "That register sale names an order of its own.");
+  if (auto && as === "mark" && !plainMark(o)) return no(409, `The mark on ${o.number} was made for an amount somebody gave, so it is not swapped by itself.`);
 
   if (as === "mark") {
     const mark = bareMark(o);

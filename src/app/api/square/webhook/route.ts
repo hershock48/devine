@@ -185,6 +185,7 @@ export async function POST(req: Request) {
     const sale: SquareSale = {
       id: payment.id,
       workroomOrderId: batch ? workroomOrderId.slice(6) : workroomOrderId || undefined,
+      ...(detail.referenceId ? { referenceId: detail.referenceId } : {}),
       orderId: payment.order_id ?? "",
       locationId: payment.location_id ?? "",
       source: payment.source_type ?? "UNKNOWN",

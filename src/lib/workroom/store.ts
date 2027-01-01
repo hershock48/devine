@@ -1,6 +1,6 @@
 import "server-only";
 import { balanceCents, refundableCents, takeBackPayment } from "./derive";
-import { bareMark, planTie, planUntie, type TiePlan, type UntiePlan } from "./register-tie";
+import { plainMark, planTie, planUntie, type TiePlan, type UntiePlan } from "./register-tie";
 import { REPORT_PAGE_BYTES, toReportOrder, toReportSale, type ReportOrder, type ReportSale } from "./report-rows";
 import type { Category, Product } from "@/lib/catalog";
 
@@ -117,6 +117,13 @@ export type OrderPayment = {
       AUTO_TIE_MS, 2027-01-01): a "Paid another way" mark and a register
       sale for the same amount within the hour. Undone the same way. */
   auto?: boolean;
+  /** A PLAIN "Paid another way": the whole of what was due, no amount
+      typed or sent, one order. Only such a mark may be swapped for a
+      register sale by the workroom itself (register-tie.ts plainMark). A
+      part, a group's share, an account payment and the board's own
+      "charged but not saved" mark all carry an amount and are a person's
+      business. */
+  plain?: boolean;
   checkNumber?: string;
   /** For a credit: where it came from ("Credit from order DV-..."). */
   note?: string;
@@ -467,7 +474,7 @@ export type Quote = {
     route). An edit (replaceOrder) keeps them as the row holds them, so a
     form that was open while the driver tapped does not put the old ones
     back. */
-const MONEY_KEYS = ["payment", "topUps", "refunds", "reversedPayments", "deliveredNote", "paymentReceipts", "dropOff", "attempts", "route"] as const;
+const MONEY_KEYS = ["payment", "topUps", "refunds", "reversedPayments", "deliveredNote", "paymentReceipts", "dropOff", "attempts", "route", "apart"] as const;
 
 export type SquareSaleLine = {
   slug: string | null;
@@ -488,6 +495,11 @@ export type SquareSale = {
       not read from the sale itself. Kept when Square writes about the
       payment again, since the sale carries nothing to find the order by. */
   tied?: "hand";
+  /** The reference id Square's order carried, when it had one: the sale
+      names an order of ours, found yet or not (the website charges before
+      it writes its order). Never tied to another order by the workroom
+      itself (register-tie.ts nearestSale). */
+  referenceId?: string;
   orderId: string;
   locationId: string;
   /** CARD, CASH, WALLET... Square's source_type, verbatim. Cash counts: the
@@ -1304,7 +1316,7 @@ const memoryStore: Store = {
   },
   async listBareMarkOrders(cents, since) {
     return [...bag().orders.values()].filter((o) => {
-      const m = bareMark(o);
+      const m = plainMark(o);
       return !!m && m.totalCents === cents && m.at >= since;
     });
   },
@@ -2086,16 +2098,17 @@ const postgresStore: Store = {
   async listBareMarkOrders(cents, since) {
     const pool = await pgPool();
     // Compared as JSON, like the sale's amount above: a row with no number
-    // there is simply not a match. bareMark reads the rest.
+    // there is simply not a match. plainMark reads the rest.
     const r = await pool.query(
       `SELECT data FROM workroom_orders
         WHERE data->'payment'->>'method' = 'other'
           AND data->'payment'->'totalCents' = to_jsonb($1::int)
           AND data->'payment'->'at' >= to_jsonb($2::bigint)
+          AND data->'payment'->'plain' = 'true'::jsonb
         ORDER BY id COLLATE "C" LIMIT 50`,
       [cents, Math.floor(since)],
     );
-    return r.rows.map((row) => row.data as WorkroomOrder).filter((o) => !!bareMark(o));
+    return r.rows.map((row) => row.data as WorkroomOrder).filter((o) => !!plainMark(o));
   },
   async tieRegisterPayment(id, s, as, auto) {
     const pool = await pgPool();

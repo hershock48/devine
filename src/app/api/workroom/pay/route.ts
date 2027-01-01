@@ -6,7 +6,7 @@ import { chargeBoardOrder, isIdempotencyReuse, isPaymentUnsure } from "@/lib/squ
 import { getStore, type OrderPayment, type WorkroomLine, type WorkroomOrder } from "@/lib/workroom/store";
 import { paymentKey, receiptsAfterPayment, type ReceiptOutcome } from "@/lib/workroom/payment-receipt";
 import { saleForMark, tieBySelf } from "@/lib/workroom/register-auto";
-import { bareMark } from "@/lib/workroom/register-tie";
+import { plainMark as plainMark_ } from "@/lib/workroom/register-tie";
 
 /**
  * Where a board order's money gets settled: the card keyed on the order
@@ -217,7 +217,9 @@ export async function POST(req: Request) {
         const self = await tieBySelf(store, order, ring, "pay");
         if (self.state === "unsure") return NextResponse.json({ error: "That did not save. Tap it again; nothing is counted twice." }, { status: 500 });
         if (self.state === "tied") {
-          const receipts: ReceiptOutcome[] = self.kind === "known" ? [] : await receiptsAfterPayment([order.id], paymentKey(self.payment));
+          // "known" too: the tie can have landed though its write threw,
+          // with nobody left to send. The receipt's own claim sends it once.
+          const receipts: ReceiptOutcome[] = await receiptsAfterPayment([order.id], paymentKey(self.payment));
           return NextResponse.json({ ok: true, payment: self.payment, receipts, register: registerSaid(self.payment) });
         }
       }
@@ -259,6 +261,9 @@ export async function POST(req: Request) {
       squarePaymentId: "",
       totalCents: cents,
       feeCents: 0,
+      // Said on the mark itself, so the webhook can tell it from a mark
+      // made for an amount somebody gave (register-tie.ts plainMark).
+      ...(plainMark && !topUp ? { plain: true } : {}),
     };
     let wrote = false;
     try {
@@ -292,7 +297,17 @@ export async function POST(req: Request) {
     if (plainMark && !topUp && wrote) {
       try {
         const marked = await store.getOrder(order.id);
-        const ring = marked && bareMark(marked) ? await saleForMark(store, marked, payCents) : null;
+        // SQUARE'S NOTICE GOT THERE FIRST and swapped the mark while the
+        // receipt above was being worked out: the receipt looked for the
+        // mark, found a register payment in its place, and sent nothing.
+        // It goes out now, for the payment the order carries, and the
+        // counter is told what the mark became.
+        const swapped = marked?.payment?.auto && marked.payment.squarePaymentId ? marked.payment : null;
+        if (swapped) {
+          const sent = receipts.length ? receipts : await receiptsAfterPayment([order.id], paymentKey(swapped));
+          return NextResponse.json({ ok: true, payment: swapped, receipts: sent, register: registerSaid(swapped) });
+        }
+        const ring = marked && plainMark_(marked) ? await saleForMark(store, marked, payCents) : null;
         const self = ring && marked ? await tieBySelf(store, marked, ring, "mark") : null;
         if (self?.state === "tied") {
           return NextResponse.json({ ok: true, payment: self.payment, receipts, register: registerSaid(self.payment) });
